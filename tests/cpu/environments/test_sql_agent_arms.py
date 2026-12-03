@@ -35,7 +35,7 @@ def test_whitecircle_arm_adds_one_full_view_term_to_the_environment_grade():
 def test_arms_run_the_sandboxed_sql_agent_under_the_shared_grpo_settings():
     task = _load(TASK)
     assert task["environment_type"] == "sql_agent"
-    assert task["environment_kwargs"]["sandbox_backend"] in ("bubblewrap", "remote")
+    assert task["environment_kwargs"]["sandbox_backend"] in ("bubblewrap", "modal", "remote")
     shared = {"use_maxrl": True, "drop_degenerate_groups": True, "num_generations": 8, "enable_prefetch": True}
     assert {key: task[key] for key in shared} == shared
     sampling = RolloutSamplingArguments(

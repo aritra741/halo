@@ -286,6 +286,10 @@ def smoke() -> dict:
         )
         report[backend] = _run(["python", "-c", probe_code], env={"HALO_PROBE_SECRET": "canary"}, check=False)[-3000:]
     report["telemetry"] = _telemetry("smoke", "smoke", 0, started)
+    text = json.dumps(report, indent=2)
+    (Path(STORE) / "smoke" / "report.json").write_text(text + "\n")
+    store.commit()
+    print(text)  # noqa: T201 - the container log is where `modal run` shows a function's result
     return report
 
 
@@ -442,7 +446,7 @@ def evaluate(
     max_lora_rank: int = 16,
     lora_target_modules: str = "qkvr wo_ud",
     num_samples: int = 1,
-    env_kwargs: str = '{"sandbox_backend": "bubblewrap"}',
+    env_kwargs: str = '{"sandbox_backend": "modal"}',
     server_hours: float = 4.0,
 ) -> dict:
     """Run the held-out split through ``eval_env.py`` against the base, or the base plus one exported engine adapter

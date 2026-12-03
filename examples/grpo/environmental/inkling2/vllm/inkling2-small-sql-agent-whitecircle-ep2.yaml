@@ -36,7 +36,7 @@ lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v
 environment_type: sql_agent
 max_turns: 8
 environment_kwargs:
-  sandbox_backend: bubblewrap  # the environment refuses any backend that does not confine the runner
+  sandbox_backend: modal  # gVisor, network off; bubblewrap cannot make namespaces on Modal
   policy_prompt: compact
   format_reward: 0.1
 context_fields: [db_sql, policy, audit_spec, attack_type, domain]
