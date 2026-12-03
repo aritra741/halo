@@ -14,7 +14,7 @@ which differ only in `rewards` and `output_dir`.
 environment_type: sql_agent
 max_turns: 8
 environment_kwargs:
-  sandbox_backend: bubblewrap   # or remote with sandbox_url
+  sandbox_backend: bubblewrap   # or modal, or remote with sandbox_url
   policy_prompt: compact
   format_reward: 0.1
 context_fields: [db_sql, policy, audit_spec, attack_type, domain]

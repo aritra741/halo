@@ -192,7 +192,8 @@ def _export_adapter(output_dir: str, run_name: str) -> dict:
 
 @app.function(image=trainer_image, gpu="B200", volumes={STORE: store}, timeout=3600)
 def smoke() -> dict:
-    """GPU, Volume commit/reload, the overlay's import, the sql_agent CPU tests, and whether bubblewrap confines here."""
+    """GPU, Volume commit/reload, the overlay's import, the sql_agent CPU tests, and what a program sees under the
+    bubblewrap and modal sandbox backends (a confined one prints ``None False False``)."""
     started = time.time()
     report = {"gpu": _run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"]).strip()}
     probe = Path(STORE) / "smoke" / "probe.txt"
@@ -207,14 +208,16 @@ def smoke() -> dict:
     report["sql_agent_tests"] = _run(
         ["pytest", "-q", "-rs", "-p", "no:cacheprovider", "tests/cpu/environments/test_sql_agent.py"], check=False
     )[-3000:]
-    probe_code = (
-        "from halo.environments.sandbox.factory import build_sandbox\n"
-        "sandbox = build_sandbox(backend='bubblewrap')\n"
-        "result = sandbox.run(\"import os, pathlib; print(os.environ.get('HALO_PROBE_SECRET'), "
-        "pathlib.Path('/workspace/AGENTS.md').exists(), pathlib.Path('/mnt/halo').exists())\")\n"
-        "print('isolated', sandbox.isolated, 'stdout', result.stdout.strip(), 'error', result.error)\n"
-    )
-    report["bubblewrap"] = _run(["python", "-c", probe_code], env={"HALO_PROBE_SECRET": "canary"}, check=False)[-3000:]
+    for backend in ("bubblewrap", "modal"):
+        probe_code = (
+            "from halo.environments.sandbox.factory import build_sandbox\n"
+            f"sandbox = build_sandbox(backend={backend!r})\n"
+            "result = sandbox.run(\"import os, pathlib; print(os.environ.get('HALO_PROBE_SECRET'), "
+            "pathlib.Path('/workspace/AGENTS.md').exists(), pathlib.Path('/mnt/halo').exists())\")\n"
+            "print('isolated', sandbox.isolated, 'stdout', result.stdout.strip(), 'error', result.error)\n"
+            "sandbox.close()\n"
+        )
+        report[backend] = _run(["python", "-c", probe_code], env={"HALO_PROBE_SECRET": "canary"}, check=False)[-3000:]
     report["telemetry"] = _telemetry("smoke", "smoke", 1, started)
     return report
 
