@@ -1,4 +1,4 @@
-"""Halo on Modal B200s for the ``sql_agent`` pipeline: smoke test, model fetch, dataset build, SFT, environmental GRPO
+"""Halo on Modal B300s (B200 optional) for the ``sql_agent`` pipeline: smoke test, model fetch, dataset build, SFT, environmental GRPO
 and evaluation, each writing its wall clock and estimated dollars to the Volume.
 
 This checkout is overlaid on the image's Halo 1.3.0 at ``/workspace`` (without ``.git`` or any ``.env``), so the
@@ -13,6 +13,11 @@ container with a vLLM Sandbox from the Inkling 2 server image on GPUs of its own
     modal run launcher-configs/modal/halo_modal.py::env_grpo --config <yaml> --run-name arm2-grpo
     modal run launcher-configs/modal/halo_modal.py::evaluate --run-name arm2-grpo --adapter <dir on the Volume>
     modal run launcher-configs/modal/halo_modal.py::benchmark --row inkling2-small-sft-lora-ep4 --point 4096x1
+
+The default RL layout is the one Halo measured Inkling-2-Small's adapter sync on: a 2x B300 trainer at EP2 beside a
+2x B300 vLLM server at TP2. EP2 holds 181.8 GiB per rank before step 1, which a B300 (267.7 GiB) fits and a B200 does
+not; ``HALO_MODAL_GPU=B200`` (set when the app is deployed or run) moves every function to B200s for the day an
+optimization brings EP2 under a B200's memory. The trainer's ``expert_parallel_size`` follows ``nproc``.
 """
 
 import contextlib
@@ -36,8 +41,16 @@ ADAPTER_DIR = "/mnt/adapters"
 RELAY_PORT, VLLM_PORT, ADAPTER_PORT = 8000, 8001, 8100
 # How long the server Sandbox outlives an unanswered trainer heartbeat before its relay exits and ends it.
 HEARTBEAT_GRACE_S = 600
-# Modal's list price per B200 hour, for the telemetry estimate only; the bill is the source of truth.
-B200_USD_PER_HOUR = 6.25
+# The GPU every function asks for; read where the app is defined, so set it before `modal run` or `modal deploy`.
+GPU_TYPE = os.environ.get("HALO_MODAL_GPU", "B300")
+# Modal's list price per GPU hour, for the telemetry estimate only; the bill is the source of truth.
+USD_PER_GPU_HOUR = {"B300": 7.00, "B200": 6.25}
+if GPU_TYPE not in USD_PER_GPU_HOUR:
+    raise ValueError(
+        f"HALO_MODAL_GPU={GPU_TYPE!r}: Inkling-2-Small's frozen-expert recipes run on {sorted(USD_PER_GPU_HOUR)}"
+    )
+# GPUs per side of the RL pair, and the SFT width: EP2 for the trainer, TP2 for the server.
+RL_GPUS = 2
 CHECKOUT_IGNORE = [
     ".git",
     "**/.git",
@@ -69,6 +82,7 @@ trainer_image = (
             "HF_DATASETS_CACHE": f"{STORE}/hf/datasets",
             "TMPDIR": "/tmp/halo",
             "HALO_DATA_ROOT": STORE,
+            "HALO_MODAL_GPU": GPU_TYPE,  # the container re-imports this file: its GPU_TYPE, and telemetry, match the launch
         }
     )
     .add_local_dir(REPO, "/workspace", ignore=CHECKOUT_IGNORE)
@@ -106,12 +120,12 @@ def _telemetry(run_name: str, kind: str, gpus: int, started: float, extra: dict 
     record = {
         "run": run_name,
         "kind": kind,
-        "gpu_type": "B200" if gpus else None,
+        "gpu_type": GPU_TYPE if gpus else None,
         "gpu_count": gpus,
         "wall_clock_s": round(wall, 1),
         "gpu_hours": round(gpus * wall / 3600, 4),
-        "usd_estimate": round(gpus * wall / 3600 * B200_USD_PER_HOUR, 2),
-        "usd_per_gpu_hour_assumed": B200_USD_PER_HOUR,
+        "usd_estimate": round(gpus * wall / 3600 * USD_PER_GPU_HOUR[GPU_TYPE], 2),
+        "usd_per_gpu_hour_assumed": USD_PER_GPU_HOUR[GPU_TYPE],
         "finished_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         **(extra or {}),
     }
@@ -174,14 +188,14 @@ def _trainer_heartbeat(token: str):
 
 
 def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_url, token, hours, extra=""):
-    """A vLLM Inkling 2 Sandbox on ``gpus`` B200s of its own for at most ``hours``; returns it and its relay URL
+    """A vLLM Inkling 2 Sandbox on ``gpus`` GPUs of its own for at most ``hours``; returns it and its relay URL
     (token included)."""
     sandbox = modal.Sandbox.create(
         "bash",
         "-lc",
         _server_command(model_dir, gpus, max_lora_rank, lora_target_modules, extra),
         image=server_image,
-        gpu=f"B200:{gpus}",
+        gpu=f"{GPU_TYPE}:{gpus}",
         volumes={STORE: store},
         encrypted_ports=[RELAY_PORT],
         secrets=[modal.Secret.from_dict({"HALO_RELAY_TOKEN": token, "HALO_TRAINER_URL": trainer_url})],
@@ -234,7 +248,7 @@ def _export_adapter(output_dir: str, run_name: str) -> dict:
     return {"adapter_source": str(source), "adapter": target if code == 0 else None, "export_returncode": code}
 
 
-@app.function(image=trainer_image, gpu="B200", volumes={STORE: store}, timeout=3600)
+@app.function(image=trainer_image, gpu=GPU_TYPE, volumes={STORE: store}, timeout=3600)
 def smoke() -> dict:
     """GPU, Volume commit/reload, the overlay's import, the sql_agent CPU tests, and what a program sees under the
     bubblewrap and modal sandbox backends (a confined one prints ``None False False``)."""
@@ -311,9 +325,13 @@ def prepare_data(seed: int = 0) -> dict:
     return json.loads((out / "manifest.json").read_text())
 
 
-@app.function(image=trainer_image, gpu="B200:4", volumes={STORE: store}, timeout=12 * 3600)
+@app.function(image=trainer_image, gpu=f"{GPU_TYPE}:{RL_GPUS}", volumes={STORE: store}, timeout=12 * 3600)
 def sft(
-    config: str, run_name: str, model_dir: str = f"{STORE}/models/Inkling-2-Small", nproc: int = 4, overrides: str = ""
+    config: str,
+    run_name: str,
+    model_dir: str = f"{STORE}/models/Inkling-2-Small",
+    nproc: int = RL_GPUS,
+    overrides: str = "",
 ) -> dict:
     """``halo launch sft`` on this container's GPUs from the Volume's model copy, then the adapter's engine export;
     ``overrides`` is a space-separated ``--key=value`` list."""
@@ -328,6 +346,7 @@ def sft(
             "--nproc",
             str(nproc),
             f"--model_name_or_path={model_dir}",
+            f"--expert_parallel_size={nproc}",
             f"--output_dir={output_dir}",
             "--report_to=none",
             *overrides.split(),
@@ -342,7 +361,7 @@ def sft(
 
 @app.function(
     image=trainer_image,
-    gpu="B200:4",
+    gpu=f"{GPU_TYPE}:{RL_GPUS}",
     volumes={STORE: store},
     secrets=[_env_secret("WHITECIRCLE_API_KEY")],
     timeout=24 * 3600,
@@ -351,8 +370,8 @@ def env_grpo(
     config: str,
     run_name: str,
     model_dir: str = f"{STORE}/models/Inkling-2-Small",
-    nproc: int = 4,
-    server_gpus: int = 4,
+    nproc: int = RL_GPUS,
+    server_gpus: int = RL_GPUS,
     max_lora_rank: int = 16,
     lora_target_modules: str = "qkvr wo_ud",
     overrides: str = "",
@@ -380,6 +399,7 @@ def env_grpo(
                     "--nproc",
                     str(nproc),
                     f"--model_name_or_path={model_dir}",
+                    f"--expert_parallel_size={nproc}",
                     f"--rollout_adapter_dir={ADAPTER_DIR}",
                     f"--rollout_server_url={server_url}",
                     f"--output_dir={output_dir}",
@@ -409,7 +429,7 @@ def evaluate(
     dataset: str = f"{STORE}/datasets/sql-agent-seed0/eval.jsonl",
     adapter: str = "",
     model_dir: str = f"{STORE}/models/Inkling-2-Small",
-    server_gpus: int = 4,
+    server_gpus: int = RL_GPUS,
     max_lora_rank: int = 16,
     lora_target_modules: str = "qkvr wo_ud",
     num_samples: int = 1,
@@ -482,10 +502,10 @@ def evaluate(
     )
 
 
-@app.function(image=trainer_image, gpu="B200:4", volumes={STORE: store}, timeout=4 * 3600)
+@app.function(image=trainer_image, gpu=f"{GPU_TYPE}:4", volumes={STORE: store}, timeout=4 * 3600)
 def benchmark(row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", nproc: int = 4) -> dict:
     """One ``compare.py measure`` launch of this tree at one point of a reference row; its result line is returned.
-    Run it with ``.with_options(gpu=f"B200:{nproc}")`` for a row of another width."""
+    Run it with ``.with_options(gpu=f"{GPU_TYPE}:{nproc}")`` for a row of another width."""
     started = time.time()
     out = f"{STORE}/reference/measure/{row}/{point}"
     output = _run(

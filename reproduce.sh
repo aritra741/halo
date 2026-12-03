@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reproduce the sql_agent submission from a clean clone. Runs on a host with Modal credentials in the environment
-# (MODAL_TOKEN_ID / MODAL_TOKEN_SECRET); the GPU work runs on Modal B200s through launcher-configs/modal/halo_modal.py.
+# (MODAL_TOKEN_ID / MODAL_TOKEN_SECRET); the GPU work runs on Modal B300s (HALO_MODAL_GPU=B200 for B200s) through launcher-configs/modal/halo_modal.py.
 #
 #   bash reproduce.sh --data            build the splits locally in the image and audit them (no GPU, no key)
 #   bash reproduce.sh --systems-verify  the systems patch's parity tests, 50-step loss parity and throughput
