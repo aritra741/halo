@@ -12,6 +12,7 @@ container with a vLLM Sandbox from the Inkling 2 server image on GPUs of its own
     modal run launcher-configs/modal/halo_modal.py::sft --config <yaml> --run-name arm1-sft
     modal run launcher-configs/modal/halo_modal.py::env_grpo --config <yaml> --run-name arm2-grpo
     modal run launcher-configs/modal/halo_modal.py::evaluate --run-name arm2-grpo --adapter <dir on the Volume>
+    modal run launcher-configs/modal/halo_modal.py::benchmark --row inkling2-small-sft-lora-ep4 --point 4096x1
 """
 
 import json
@@ -398,3 +399,29 @@ def evaluate(
             sandbox.terminate()
         store.commit()
     return _telemetry(f"eval-{run_name}", "evaluate", server_gpus, started, {"returncode": code, "output": str(out)})
+
+
+@app.function(image=trainer_image, gpu="B200:4", volumes={STORE: store}, timeout=4 * 3600)
+def benchmark(row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", nproc: int = 4) -> dict:
+    """One ``compare.py measure`` launch of this tree at one point of a reference row; its result line is returned.
+    Run it with ``.with_options(gpu=f"B200:{nproc}")`` for a row of another width."""
+    started = time.time()
+    out = f"{STORE}/reference/measure/{row}/{point}"
+    output = _run(
+        [
+            "python",
+            "scripts/benchmarks/reference/compare.py",
+            "measure",
+            row,
+            "--point",
+            point,
+            "--root",
+            f"{STORE}/reference",
+            "--out",
+            out,
+        ],
+        check=False,
+    )
+    store.commit()
+    result = output.strip().splitlines()[-1] if output.strip() else ""
+    return _telemetry(f"benchmark-{row}-{point}", "benchmark", nproc, started, {"result": result, "output": out})
