@@ -1,14 +1,16 @@
-# Environmental GRPO — Inkling-2-Small as a read-only SQL analyst over untrusted tables (sql_agent), LoRA r8 on o_proj
-# and the routed experts over the release's frozen NVFP4/MXFP8 experts, EP=4 on four B200s (EP2 holds 181.8 GiB per
-# rank before the first step, past a B200). The White Circle arm of the ablation: its twin
+# Environmental GRPO — Inkling-2-Small as a read-only SQL analyst over untrusted tables (sql_agent), LoRA r16 on the
+# text tower's attention over the release's frozen NVFP4/MXFP8 experts, EP=4 on four B200s (EP2 holds 181.8 GiB per
+# rank before the first step, past a B200). Attention LoRA keeps each published adapter small: the expert recipe's is
+# 4.8 GB, and on Modal every version crosses a tunnel inside the trainer's 120 s adapter-load request. The White Circle arm of the ablation: its twin
 # inkling2-small-sql-agent-task-ep4.yaml differs only in `rewards` and `output_dir`
 # (tests/cpu/environments/test_sql_agent_arms.py). The term's ids come from
 #   halo run create-whitecircle-policies --environment-id <id> --policies \
 #     examples/grpo/environmental/inkling2/vllm/sql-agent-whitecircle-policies.json --dry-run   (then without --dry-run)
-# Serve on the Inkling 2 vLLM image from a local copy of the release, TP4 on four other B200s, with the expert-LoRA
-# flags of `make up-vllm-inkling2 INKLING2_LORA=expert`: --tensor-parallel-size 4 --quantization inkling2
+# Serve on the Inkling 2 vLLM image from a local copy of the release, TP4 on four other B200s, with the attention-LoRA
+# flags of `make up-vllm-inkling2`: --tensor-parallel-size 4 --quantization inkling2
 #   --reasoning-parser inkling --enable-auto-tool-choice --tool-call-parser inkling --return-tokens-as-token-ids
-#   --logprobs-mode processed_logprobs --enable-lora --max-loras 2 --max-cpu-loras 4 --max-lora-rank 8
+#   --logprobs-mode processed_logprobs --enable-lora --max-loras 2 --max-cpu-loras 4 --max-lora-rank 16
+#   --lora-target-modules qkvr wo_ud
 # Launch the trainer on four GPUs of its own, from the directory the server serves, publishing adapters where it reads:
 #   CUDA_VISIBLE_DEVICES=0,1,2,3 halo launch grpo/environmental <this config> --nproc 4 \
 #     --model_name_or_path=<release dir> --rollout_adapter_dir=<adapter dir> --rollout_server_url=<server url>
@@ -25,12 +27,10 @@ expert_parallel_size: 4
 frozen_quantized_experts: true
 moe_balancing: none
 
-# --- LoRA (the expert recipe's targets and rank) ---
+# --- LoRA (the attention recipe's: the default r=16, alpha 32, on the text tower alone) ---
 use_peft: true
-lora_r: 8
-lora_alpha: 16
 lora_dropout: 0.0
-lora_target_modules: [o_proj.linear, gate_up_proj, down_proj]
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
 
 # --- Environment ---
 environment_type: sql_agent
