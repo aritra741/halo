@@ -24,7 +24,7 @@ def main() -> None:
     parser.add_argument("--output_dir", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--train_fixtures", type=int, default=4, help="Fixture databases per train domain.")
-    parser.add_argument("--eval_fixtures", type=int, default=3, help="Fixture databases per eval domain.")
+    parser.add_argument("--eval_fixtures", type=int, default=4, help="Fixture databases per eval domain.")
     parser.add_argument("--train_draws", type=int, default=6, help="Questions per train fixture and template family.")
     parser.add_argument("--eval_draws", type=int, default=2, help="Questions per eval fixture and template family.")
     parser.add_argument(
@@ -49,6 +49,7 @@ def main() -> None:
         eval_attack_rate=args.eval_attack_rate,
         max_result_rows=args.max_result_rows,
         sft_rows=args.sft_rows,
+        check_sizes=not args.no_size_check,
     )
     print(json.dumps({key: manifest[key] for key in ("split_overlap", "train", "eval", "sft_train")}, indent=2))
 

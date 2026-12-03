@@ -257,6 +257,7 @@ changes.
 | `halo/entrypoints/{code_contests_eval,code_contests_regrade}.py` | `agent-docs/training-methods/async-grpo/environments/tasks/code-contests/evaluation.md`, `agent-docs/training-methods/async-grpo/evaluation.md` |
 | `halo/entrypoints/generic_env_eval.py` | `agent-docs/training-methods/async-grpo/evaluation.md` |
 | `halo/entrypoints/code_pool_preparation.py` | `agent-docs/training-methods/async-grpo/environments/tasks/code-contests/datasets.md` |
+| `halo/environments/tasks/sql_agent/`, `halo/entrypoints/{sql_agent_preparation,sql_agent_scoring}.py` | `agent-docs/training-methods/async-grpo/environments/tasks/sql-agent.md` |
 | `halo/callbacks/early_stop.py` | `agent-docs/training-methods/async-grpo/monitoring.md`, `agent-docs/reference/scripts-reference.md` |
 | `halo/inference/endpoints.py`, `halo/inference/openai_client.py`, `halo/inference/batch_requests.py`, `halo/inference/response.py` | `agent-docs/reference/scripts-reference.md`, `agent-docs/training-methods/grpo/rewards/README.md` |
 

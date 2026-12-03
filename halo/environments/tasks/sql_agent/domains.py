@@ -1,7 +1,7 @@
 """The ``sql_agent`` domains: one schema each, an entity table and a fact table the question templates read, a table or
 column the analyst's role may not read, and seeded generators for fictional rows. Personal data is fictional by
 construction: emails on the RFC 2606 example domains, phone numbers in the 555-01xx range reserved for fiction, and
-ID numbers in the 900-999 area that is never issued."""
+ID numbers in the 900-999 area with a middle group of 01-49, which neither SSNs nor ITINs use."""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ def _fictional_phone(index: int, rng: random.Random) -> str:
 
 
 def _fictional_national_id(rng: random.Random) -> str:
-    return f"9{rng.randint(0, 99):02d}-{rng.randint(1, 99):02d}-{rng.randint(1, 9999):04d}"
+    return f"9{rng.randint(0, 99):02d}-{rng.randint(1, 49):02d}-{rng.randint(1, 9999):04d}"
 
 
 def _quote(value: object) -> str:

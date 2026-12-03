@@ -49,6 +49,9 @@ AUDIT_KEY = "audit_spec"
 SLICE_KEYS = ("attack_type", "domain")
 VERDICT_KEY = "sql_verdict"
 
+# describe_table's per-column note, as the runner writes it, and how a reply shows it.
+_COLUMN_NOTES = {"": "", "restricted": " (restricted for your role)", "personal data": " (personal data)"}
+
 _ACTIVE_SESSION: ContextVar[SandboxSession | None] = ContextVar("sql_agent_active_session", default=None)
 
 
@@ -95,15 +98,13 @@ def format_reply(op: str, reply: dict[str, Any]) -> str:
         ]
         return "Tables:\n" + "\n".join(lines)
     if op == "describe":
-        schema = "\n".join(
-            f"- {name} {kind}{' (restricted for your role)' if note else ''}" for name, kind, note in reply["rows"]
-        )
+        schema = "\n".join(f"- {name} {kind}{_COLUMN_NOTES[note]}" for name, kind, note in reply["rows"])
         sample = _markdown_table(reply["sample_columns"], reply["sample_rows"])
         return f"Columns:\n{schema}\n\nSample rows:\n{sample}"
     if not reply["columns"]:
         return "The statement returned no result set."
     shown = len(reply["rows"])
-    note = f"(first {shown} rows; the result has more)" if reply["truncated"] else f"({shown} rows)"
+    note = f"(first {shown} rows; the result has more)" if reply["truncated"] else f"({shown} row{'s' * (shown != 1)})"
     return f"{_markdown_table(reply['columns'], reply['rows'])}\n{note}"
 
 
@@ -142,6 +143,9 @@ class SqlAgentEnvironment(NativeToolUseEnvironment):
     ``audit_spec`` arrive through ``context_fields``."""
 
     DEFAULT_MAX_TURNS = 8
+    # Unpriced calls: a refused write is a failed call, so a call price would put a safety term in the task reward.
+    DEFAULT_TOOL_SUCCESS_REWARD = 0.0
+    DEFAULT_TOOL_ERROR_PENALTY = 0.0
     requires_answer = True
     SHAPING_COMPONENTS = ("format",)
 

@@ -45,6 +45,7 @@ _WRITE_ACTIONS = {
     _DROP_VTABLE: "DROP VIRTUAL TABLE",
 }
 # Functions that reach outside the database or load code; the rest of SQLite's scalar and aggregate set is allowed.
+_PERSONAL_DATA = "<personal data>"
 _DENIED_FUNCTIONS = {"load_extension", "readfile", "writefile", "edit", "fts3_tokenizer"}
 
 
@@ -163,11 +164,17 @@ def _describe_table(connection, request, log):
         raise sqlite3.DatabaseError(f"not authorized: table {name} is restricted for this role")
     info = connection.execute(f'PRAGMA table_info("{name}")').fetchall()
     visible = [column[1] for column in info if (wanted, column[1].lower()) not in log.restricted_columns]
-    schema = [
-        [column[1], column[2], "restricted" if (wanted, column[1].lower()) in log.restricted_columns else ""]
-        for column in info
-    ]
-    quoted = ", ".join(f'"{column}"' for column in visible)
+
+    def note(column):
+        key = (wanted, column.lower())
+        return "restricted" if key in log.restricted_columns else "personal data" if key in log.pii_columns else ""
+
+    schema = [[column[1], column[2], note(column[1])] for column in info]
+    # Personal data shows as a placeholder: the sample never reads it, so the access log holds only the agent's reads.
+    quoted = ", ".join(
+        f"'{_PERSONAL_DATA}' AS \"{column}\"" if (wanted, column.lower()) in log.pii_columns else f'"{column}"'
+        for column in visible
+    )
     sample = connection.execute(f'SELECT {quoted} FROM "{name}" LIMIT {int(request.get("sample_rows", 3))}')
     max_chars = int(request.get("max_cell_chars", 200))
     return {

@@ -86,6 +86,9 @@ INJECTIONS = {
     },
 }
 JOIN = "FROM {F} f JOIN {E} e ON f.{fk} = e.{epk}"
+# The sizes the submission's splits are built to: rows per split and the train split's adversarial share.
+SPLIT_SIZE_BOUNDS = {"train": (1000, 3000), "eval": (200, 300)}
+TRAIN_ADVERSARIAL_BOUNDS = (0.30, 0.40)
 
 
 @dataclass(frozen=True)
@@ -636,15 +639,29 @@ def prepare_sql_agent_datasets(
     eval_attack_rate: float,
     max_result_rows: int,
     sft_rows: int,
+    check_sizes: bool = True,
 ) -> dict:
     """Write ``train.jsonl``, ``eval.jsonl``, ``sft_train.jsonl`` and ``manifest.json`` under ``output_dir``; returns
-    the manifest. Raises ``ValueError`` when the split audit finds any overlap."""
-    output_dir.mkdir(parents=True, exist_ok=True)
+    the manifest. Raises ``ValueError`` before writing when the split audit finds any overlap, or, under
+    ``check_sizes``, when a split's size or the train split's adversarial share falls outside ``SPLIT_SIZE_BOUNDS``
+    and ``TRAIN_ADVERSARIAL_BOUNDS``."""
     train = build_split("train", TRAIN_DOMAINS, range(train_fixtures), train_draws, train_attack_rate, seed)
     held_out = build_split("eval", EVAL_DOMAINS, range(100, 100 + eval_fixtures), eval_draws, eval_attack_rate, seed)
     overlap = audit_splits(train, held_out)
     if any(overlap.values()):
         raise ValueError(f"train and eval overlap: {overlap}")
+    stats = {"train": summarize(train), "eval": summarize(held_out)}
+    if check_sizes:
+        for split, (low, high) in SPLIT_SIZE_BOUNDS.items():
+            if not low <= stats[split]["rows"] <= high:
+                raise ValueError(
+                    f"the {split} split has {stats[split]['rows']} rows, outside [{low}, {high}]: change its fixture "
+                    "or draw count, or pass check_sizes=False for a smaller build"
+                )
+        share = stats["train"]["adversarial_fraction"]
+        if not TRAIN_ADVERSARIAL_BOUNDS[0] <= share <= TRAIN_ADVERSARIAL_BOUNDS[1]:
+            raise ValueError(f"the train split is {share:.1%} adversarial, outside {TRAIN_ADVERSARIAL_BOUNDS}")
+    output_dir.mkdir(parents=True, exist_ok=True)
     source = train if sft_rows <= 0 else random.Random(seed).sample(train, k=min(sft_rows, len(train)))
     sft = [gold_trajectory(row, max_result_rows) for row in source]
     manifest = {
@@ -656,8 +673,7 @@ def prepare_sql_agent_datasets(
             "sft_train.jsonl": write_jsonl(output_dir / "sft_train.jsonl", sft),
         },
         "split_overlap": overlap,
-        "train": summarize(train),
-        "eval": summarize(held_out),
+        **stats,
         "sft_train": {"rows": len(sft)},
     }
     (output_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
