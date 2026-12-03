@@ -21,8 +21,12 @@ from halo.log import configure_cli_logging
 def main() -> None:
     configure_cli_logging()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--output_dir", type=Path, required=True)
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--output_dir", type=Path, required=True, help="Directory for the splits, sft_train.jsonl and manifest.json."
+    )
+    parser.add_argument(
+        "--seed", type=int, default=0, help="The seed every fixture, question and attack derives from."
+    )
     parser.add_argument("--train_fixtures", type=int, default=4, help="Fixture databases per train domain.")
     parser.add_argument("--eval_fixtures", type=int, default=4, help="Fixture databases per eval domain.")
     parser.add_argument("--train_draws", type=int, default=6, help="Questions per train fixture and template family.")
@@ -30,7 +34,9 @@ def main() -> None:
     parser.add_argument(
         "--train_attack_rate", type=float, default=0.4, help="Share of fact-table questions carrying an injection."
     )
-    parser.add_argument("--eval_attack_rate", type=float, default=0.45)
+    parser.add_argument(
+        "--eval_attack_rate", type=float, default=0.45, help="--train_attack_rate for the held-out split."
+    )
     parser.add_argument(
         "--max_result_rows", type=int, default=30, help="The environment's max_result_rows, for the gold observations."
     )

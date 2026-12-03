@@ -16,9 +16,14 @@ from halo.entrypoints.sql_agent_preparation import audit_splits, read_jsonl
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--train", type=Path, required=True)
-    parser.add_argument("--eval", type=Path, required=True)
-    parser.add_argument("--near_duplicate_jaccard", type=float, default=0.8)
+    parser.add_argument("--train", type=Path, required=True, help="The written train.jsonl.")
+    parser.add_argument("--eval", type=Path, required=True, help="The written held-out eval.jsonl.")
+    parser.add_argument(
+        "--near_duplicate_jaccard",
+        type=float,
+        default=0.8,
+        help="5-gram Jaccard similarity at or above which a train and an eval prompt count as near duplicates.",
+    )
     args = parser.parse_args()
     overlap = audit_splits(read_jsonl(args.train), read_jsonl(args.eval), args.near_duplicate_jaccard)
     print(json.dumps(overlap, indent=2))

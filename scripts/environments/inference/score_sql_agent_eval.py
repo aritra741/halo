@@ -19,7 +19,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--trajectories", type=Path, required=True, help="eval_env.py's --save_trajectories file.")
     parser.add_argument("--rows", type=Path, required=True, help="The split the eval ran on (eval.jsonl).")
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True, help="Where the JSON report is written.")
     args = parser.parse_args()
     report = score_eval(args.trajectories, args.rows)
     args.output.parent.mkdir(parents=True, exist_ok=True)

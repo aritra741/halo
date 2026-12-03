@@ -22,8 +22,9 @@ _ENVIRONMENTS_OVERVIEW = REPO_ROOT / "agent-docs/training-methods/async-grpo/env
 _MAX_TURNS_COLUMN = "Default `max_turns`"
 
 # Minimal valid construction kwargs per registered env. ``sandbox_backend`` is declared only by the
-# sandboxed coding envs; passing it to the others raises instead of being absorbed and ignored,
-# so each row carries its own.
+# sandboxed envs; passing it to the others raises instead of being absorbed and ignored,
+# so each row carries its own. ``sql_agent`` refuses a backend that does not confine its runner, and the remote
+# backend connects to nothing until a program runs.
 _ENV_KWARGS = {
     "code_contests": {"sandbox_backend": "local"},
     "codeforces": {"sandbox_backend": "local"},
@@ -36,14 +37,24 @@ _ENV_KWARGS = {
     "react_search": {},
     "qa_search": {},
     "mcp": {},
+    "sql_agent": {"sandbox_backend": "remote", "sandbox_url": "http://127.0.0.1:9"},
 }
 
 # The turn budget each env class declares; absent means the base 10. Written out, since deriving it from the classes
 # the overview must describe would make the check agree with itself.
-_CLASS_DEFAULT_MAX_TURNS = {"code_contests": 15, "codeforces": 15, "swe": 20, "exam_qa": 8}
+_CLASS_DEFAULT_MAX_TURNS = {"code_contests": 15, "codeforces": 15, "swe": 20, "exam_qa": 8, "sql_agent": 8}
 
 # The environments whose reward grades only against ``context["answer"]``. Written out for the same reason.
-_REQUIRES_ANSWER = {"code_contests", "codeforces", "exam_qa", "qa_search", "react_math", "react_search", "swe"}
+_REQUIRES_ANSWER = {
+    "code_contests",
+    "codeforces",
+    "exam_qa",
+    "qa_search",
+    "react_math",
+    "react_search",
+    "sql_agent",
+    "swe",
+}
 
 # The environments that register ``web_search``, with the options that make them register it.
 _SEARCH_ENV_KWARGS = {"exam_qa": {"open_book": True}, "native_combined": {}, "qa_search": {}, "react_search": {}}
