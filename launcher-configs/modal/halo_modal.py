@@ -25,7 +25,8 @@ from pathlib import Path
 
 import modal
 
-REPO = Path(__file__).resolve().parents[2]
+# Modal mounts this file alone at /root in the container, where the checkout is the /workspace overlay.
+REPO = Path(__file__).resolve().parents[2] if modal.is_local() else Path("/workspace")
 APP_NAME = "halo-whitecircle"
 TRAINER_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
 INKLING2_SERVER_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.1.dev25249-1.3.0"
@@ -118,9 +119,14 @@ def _telemetry(run_name: str, kind: str, gpus: int, started: float, extra: dict 
     return record
 
 
-def _wait_healthy(url: str, timeout_s: float) -> None:
+def _wait_healthy(sandbox: modal.Sandbox, url: str, timeout_s: float) -> None:
+    """Return once ``url`` answers 200; raises when the Sandbox exits first (with its log's tail) or on timeout."""
     deadline = time.time() + timeout_s
     while time.time() < deadline:
+        code = sandbox.poll()
+        if code is not None:
+            log = (sandbox.stdout.read() + sandbox.stderr.read())[-6000:]
+            raise RuntimeError(f"the rollout server exited {code} before it answered:\n{log}")
         try:
             with urllib.request.urlopen(url, timeout=10) as reply:
                 if reply.status == 200:
@@ -128,7 +134,7 @@ def _wait_healthy(url: str, timeout_s: float) -> None:
         except OSError:
             pass
         time.sleep(10)
-    raise TimeoutError(f"no healthy server at {url.rsplit('/', 2)[0]}/... after {timeout_s:.0f} s")
+    raise TimeoutError(f"the rollout server did not answer within {timeout_s:.0f} s")
 
 
 def _server_command(model_dir: str, tp: int, max_lora_rank: int, lora_target_modules: str, extra: str) -> str:
@@ -160,9 +166,28 @@ def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_u
         timeout=int(hours * 3600),
         app=modal.App.lookup(APP_NAME, create_if_missing=True),
     )
-    url = f"{sandbox.tunnels()[RELAY_PORT].url}/{token}"
-    _wait_healthy(f"{url}/health", timeout_s=1800)
+    try:
+        url = f"{sandbox.tunnels()[RELAY_PORT].url}/{token}"
+        _wait_healthy(sandbox, f"{url}/health", timeout_s=1800)
+    except BaseException:
+        sandbox.terminate()
+        raise
     return sandbox, url
+
+
+def _export_adapter(output_dir: str, run_name: str) -> dict:
+    """Write the run's final adapter (the output directory's own, else its latest checkpoint's) as the directory vLLM
+    loads, at ``adapters/<run_name>`` on the Volume; returns where and the tool's exit code."""
+    root = Path(output_dir)
+    steps = sorted(root.glob("checkpoint-*/adapter_config.json"), key=lambda p: int(p.parent.name.split("-")[1]))
+    source = root if (root / "adapter_config.json").exists() else (steps[-1].parent if steps else None)
+    if source is None:
+        return {"adapter": None, "export_returncode": None, "export_note": f"no adapter under {output_dir}"}
+    target = f"{STORE}/adapters/{run_name}"
+    argv = ["halo", "run", "export-engine-adapter", "--adapter_dir", str(source), "--output_dir", target]
+    code = _stream(argv)
+    store.commit()
+    return {"adapter_source": str(source), "adapter": target if code == 0 else None, "export_returncode": code}
 
 
 @app.function(image=trainer_image, gpu="B200", volumes={STORE: store}, timeout=3600)
@@ -240,8 +265,11 @@ def prepare_data(seed: int = 0) -> dict:
 
 
 @app.function(image=trainer_image, gpu="B200:4", volumes={STORE: store}, timeout=12 * 3600)
-def sft(config: str, run_name: str, nproc: int = 4, overrides: str = "") -> dict:
-    """``halo launch sft`` on this container's GPUs; ``overrides`` is a space-separated ``--key=value`` list."""
+def sft(
+    config: str, run_name: str, model_dir: str = f"{STORE}/models/Inkling-2-Small", nproc: int = 4, overrides: str = ""
+) -> dict:
+    """``halo launch sft`` on this container's GPUs from the Volume's model copy, then the adapter's engine export;
+    ``overrides`` is a space-separated ``--key=value`` list."""
     started = time.time()
     output_dir = f"{STORE}/checkpoints/{run_name}"
     code = _stream(
@@ -252,13 +280,15 @@ def sft(config: str, run_name: str, nproc: int = 4, overrides: str = "") -> dict
             config,
             "--nproc",
             str(nproc),
+            f"--model_name_or_path={model_dir}",
             f"--output_dir={output_dir}",
             "--report_to=none",
             *overrides.split(),
         ]
     )
     store.commit()
-    return _telemetry(run_name, "sft", nproc, started, {"returncode": code, "output_dir": output_dir})
+    exported = _export_adapter(output_dir, run_name) if code == 0 else {}
+    return _telemetry(run_name, "sft", nproc, started, {"returncode": code, "output_dir": output_dir, **exported})
 
 
 @app.function(
@@ -315,8 +345,9 @@ def env_grpo(
             sandbox.terminate()
         files.terminate()
         store.commit()
+    exported = _export_adapter(output_dir, run_name) if code == 0 else {}
     return _telemetry(
-        run_name, "env_grpo", nproc + server_gpus, started, {"returncode": code, "output_dir": output_dir}
+        run_name, "env_grpo", nproc + server_gpus, started, {"returncode": code, "output_dir": output_dir, **exported}
     )
 
 
