@@ -6,7 +6,9 @@ shared filesystem, so two processes stand in for the mount:
 
     serve-adapters   in the trainer container: streams one version directory as a tar to a caller holding the token.
     relay            in the vLLM container: a reverse proxy in front of vLLM; on POST /v1/load_lora_adapter it pulls
-                     the named version from the trainer into the same absolute path, then forwards the request.
+                     the named version from the trainer into the same absolute path, then forwards the request, and
+                     once vLLM accepts POST /v1/unload_lora_adapter it removes that version's copy, as the trainer
+                     removes its own.
 
 Every other request passes through unchanged. Both ends sit behind a per-run random token in the URL path, since
 Modal tunnels are reachable from the internet. Standard library plus aiohttp, which both Halo images ship.
@@ -14,6 +16,7 @@ Modal tunnels are reachable from the internet. Standard library plus aiohttp, wh
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -127,7 +130,8 @@ def build_relay(upstream: str, trainer_url: str, token: str, root: Path):
         rest = request.path_qs[len(prefix) :]
         body = await request.read()
         session = request.app[SESSION]
-        if request.method == "POST" and rest.split("?")[0] == "v1/load_lora_adapter":
+        route = rest.split("?")[0] if request.method == "POST" else None
+        if route == "v1/load_lora_adapter":
             try:
                 await _pull_version(session, trainer_url, token, root, json.loads(body)["lora_path"])
             except Exception as exc:  # the trainer reads the refusal as a failed load and names the mount
@@ -142,7 +146,11 @@ def build_relay(upstream: str, trainer_url: str, token: str, root: Path):
             async for chunk in upstream_reply.content.iter_any():
                 await reply.write(chunk)
             await reply.write_eof()
-            return reply
+        if route == "v1/unload_lora_adapter" and upstream_reply.status < 300:
+            # Each version is 4.8 GB on Inkling-2-Small's expert recipe, so a run must not keep every one it loaded.
+            with contextlib.suppress(ValueError, KeyError, json.JSONDecodeError):
+                shutil.rmtree(_version_dir(root, json.loads(body)["lora_name"]), ignore_errors=True)
+        return reply
 
     app = web.Application(client_max_size=1 << 30)
     app.on_startup.append(on_startup)

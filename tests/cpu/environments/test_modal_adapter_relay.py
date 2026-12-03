@@ -1,6 +1,7 @@
 """The Modal adapter relay stands in for the directory a vLLM adapter sync shares: a load request through the relay
-finds the version's files at the requested path, byte for byte, before vLLM sees it; a wrong token, a path outside
-the adapter directory and a name that is no adapter version are refused before anything is fetched."""
+finds the version's files at the requested path, byte for byte, before vLLM sees it, and an accepted unload removes
+them; a wrong token, a path outside the adapter directory and a name that is no adapter version are refused before
+anything is fetched."""
 
 import asyncio
 import json
@@ -25,8 +26,14 @@ async def _exercise(trainer_root, server_root, requests):
         seen.append({p.name: p.read_bytes() for p in path.iterdir()} if path.is_dir() else None)
         return web.json_response({"loaded": body["lora_name"]})
 
+    async def unload(request):
+        body = await request.json()
+        refused = body["lora_name"] == "halo-adapter-2"  # vLLM refuses an unload of a version a request still holds
+        return web.json_response({"unloaded": body["lora_name"]}, status=409 if refused else 200)
+
     upstream = web.Application()
     upstream.router.add_post("/v1/load_lora_adapter", load)
+    upstream.router.add_post("/v1/unload_lora_adapter", unload)
     files = relay.serve_adapters(trainer_root, TOKEN, free_port())
     trainer_url = f"http://127.0.0.1:{files.server_address[1]}"
     replies = []
@@ -56,6 +63,26 @@ def test_a_load_through_the_relay_finds_the_version_where_it_asked(tmp_path):
 
     assert replies[0][0] == 200 and json.loads(replies[0][1]) == {"loaded": "halo-adapter-3"}
     assert seen == [files], "vLLM must find the version's exact files at the path the trainer named"
+
+
+def test_an_accepted_unload_removes_the_version_and_a_refused_one_keeps_it(tmp_path):
+    trainer_root, server_root = tmp_path / "trainer", tmp_path / "server"
+    for name in ("halo-adapter-1", "halo-adapter-2"):
+        (trainer_root / name).mkdir(parents=True)
+        (trainer_root / name / "adapter_config.json").write_text("{}")
+    server_root.mkdir()
+    load = f"/{TOKEN}/v1/load_lora_adapter"
+    requests = [
+        (load, {"lora_name": name, "lora_path": str(server_root / name)})
+        for name in ("halo-adapter-1", "halo-adapter-2")
+    ]
+    requests += [
+        (f"/{TOKEN}/v1/unload_lora_adapter", {"lora_name": name}) for name in ("halo-adapter-1", "halo-adapter-2")
+    ]
+    replies, _ = asyncio.run(_exercise(trainer_root, server_root, requests))
+
+    assert [status for status, _ in replies] == [200, 200, 200, 409]
+    assert sorted(p.name for p in server_root.iterdir()) == ["halo-adapter-2"], "only the unloaded version leaves"
 
 
 @pytest.mark.parametrize(
