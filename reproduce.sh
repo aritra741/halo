@@ -15,9 +15,9 @@ cd "$(dirname "$0")"
 
 APP=launcher-configs/modal/halo_modal.py
 ARMS=examples/grpo/environmental/inkling2/vllm
-SFT_CONFIG=examples/sft/inkling2/inkling2-small-sql-agent-sft-ep4.yaml
-TASK_ARM=$ARMS/inkling2-small-sql-agent-task-ep4.yaml
-WC_ARM=$ARMS/inkling2-small-sql-agent-whitecircle-ep4.yaml
+SFT_CONFIG=examples/sft/inkling2/inkling2-small-sql-agent-sft-ep2.yaml
+TASK_ARM=$ARMS/inkling2-small-sql-agent-task-ep2.yaml
+WC_ARM=$ARMS/inkling2-small-sql-agent-whitecircle-ep2.yaml
 SEED=${SEED:-0}
 
 require_lineage() {

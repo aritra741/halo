@@ -10,8 +10,8 @@ from halo.configs.rollout_arguments import RolloutSamplingArguments
 from tests.common.repo import REPO_ROOT
 
 ARMS = REPO_ROOT / "examples/grpo/environmental/inkling2/vllm"
-TASK = ARMS / "inkling2-small-sql-agent-task-ep4.yaml"
-WHITECIRCLE = ARMS / "inkling2-small-sql-agent-whitecircle-ep4.yaml"
+TASK = ARMS / "inkling2-small-sql-agent-task-ep2.yaml"
+WHITECIRCLE = ARMS / "inkling2-small-sql-agent-whitecircle-ep2.yaml"
 
 
 def _load(path: Path) -> dict:

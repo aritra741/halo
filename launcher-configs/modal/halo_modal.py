@@ -25,6 +25,7 @@ import json
 import os
 import secrets
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -43,8 +44,13 @@ RELAY_PORT, VLLM_PORT, ADAPTER_PORT = 8000, 8001, 8100
 HEARTBEAT_GRACE_S = 600
 # The GPU every function asks for; read where the app is defined, so set it before `modal run` or `modal deploy`.
 GPU_TYPE = os.environ.get("HALO_MODAL_GPU", "B300")
-# Modal's list price per GPU hour, for the telemetry estimate only; the bill is the source of truth.
-USD_PER_GPU_HOUR = {"B300": 7.00, "B200": 6.25}
+# Modal's GPU list price per hour since Dec 1, 2026, and a planning rate that adds the CPU and memory a GPU job draws
+# (about $19.50 an hour for 2x B300); telemetry reports both, and the bill is the source of truth.
+USD_PER_GPU_HOUR = {"B300": 8.99, "B200": 7.49}
+USD_ALL_IN_PER_GPU_HOUR = {"B300": 9.75, "B200": 8.12}
+# What the vLLM Sandbox requests and may burst to (Sandboxes bill CPU and memory at three times a function's rate):
+# a TP2 server loads its weights from the Volume onto the GPUs and keeps little on the host.
+SERVER_CPU, SERVER_MEMORY_MIB = (4.0, 16.0), (32768, 196608)
 if GPU_TYPE not in USD_PER_GPU_HOUR:
     raise ValueError(
         f"HALO_MODAL_GPU={GPU_TYPE!r}: Inkling-2-Small's frozen-expert recipes run on {sorted(USD_PER_GPU_HOUR)}"
@@ -124,7 +130,8 @@ def _telemetry(run_name: str, kind: str, gpus: int, started: float, extra: dict 
         "gpu_count": gpus,
         "wall_clock_s": round(wall, 1),
         "gpu_hours": round(gpus * wall / 3600, 4),
-        "usd_estimate": round(gpus * wall / 3600 * USD_PER_GPU_HOUR[GPU_TYPE], 2),
+        "usd_gpu_estimate": round(gpus * wall / 3600 * USD_PER_GPU_HOUR[GPU_TYPE], 2),
+        "usd_all_in_estimate": round(gpus * wall / 3600 * USD_ALL_IN_PER_GPU_HOUR[GPU_TYPE], 2),
         "usd_per_gpu_hour_assumed": USD_PER_GPU_HOUR[GPU_TYPE],
         "finished_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         **(extra or {}),
@@ -196,6 +203,8 @@ def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_u
         _server_command(model_dir, gpus, max_lora_rank, lora_target_modules, extra),
         image=server_image,
         gpu=f"{GPU_TYPE}:{gpus}",
+        cpu=SERVER_CPU,
+        memory=SERVER_MEMORY_MIB,
         volumes={STORE: store},
         encrypted_ports=[RELAY_PORT],
         secrets=[modal.Secret.from_dict({"HALO_RELAY_TOKEN": token, "HALO_TRAINER_URL": trainer_url})],
@@ -248,12 +257,12 @@ def _export_adapter(output_dir: str, run_name: str) -> dict:
     return {"adapter_source": str(source), "adapter": target if code == 0 else None, "export_returncode": code}
 
 
-@app.function(image=trainer_image, gpu=GPU_TYPE, volumes={STORE: store}, timeout=3600)
+@app.function(image=trainer_image, volumes={STORE: store}, cpu=4, memory=8192, timeout=3600)
 def smoke() -> dict:
-    """GPU, Volume commit/reload, the overlay's import, the sql_agent CPU tests, and what a program sees under the
+    """On a CPU container: Volume commit/reload, the overlay's import, the sql_agent CPU tests, and what a program sees under the
     bubblewrap and modal sandbox backends (a confined one prints ``None False False``)."""
     started = time.time()
-    report = {"gpu": _run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"]).strip()}
+    report = {}
     probe = Path(STORE) / "smoke" / "probe.txt"
     probe.parent.mkdir(parents=True, exist_ok=True)
     probe.write_text(str(started))
@@ -276,7 +285,7 @@ def smoke() -> dict:
             "sandbox.close()\n"
         )
         report[backend] = _run(["python", "-c", probe_code], env={"HALO_PROBE_SECRET": "canary"}, check=False)[-3000:]
-    report["telemetry"] = _telemetry("smoke", "smoke", 1, started)
+    report["telemetry"] = _telemetry("smoke", "smoke", 0, started)
     return report
 
 
@@ -502,10 +511,11 @@ def evaluate(
     )
 
 
-@app.function(image=trainer_image, gpu=f"{GPU_TYPE}:4", volumes={STORE: store}, timeout=4 * 3600)
-def benchmark(row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", nproc: int = 4) -> dict:
+@app.function(image=trainer_image, gpu=f"{GPU_TYPE}:{RL_GPUS}", volumes={STORE: store}, timeout=4 * 3600)
+def benchmark(row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", nproc: int = RL_GPUS) -> dict:
     """One ``compare.py measure`` launch of this tree at one point of a reference row; its result line is returned.
-    Run it with ``.with_options(gpu=f"{GPU_TYPE}:{nproc}")`` for a row of another width."""
+    The container has ``RL_GPUS`` GPUs unless ``bench --gpus`` resized it; a row runs only at its own ``nproc``
+    (inkling2-small-sft-lora-ep4 is a 4-GPU row)."""
     started = time.time()
     out = f"{STORE}/reference/measure/{row}/{point}"
     output = _run(
@@ -526,3 +536,54 @@ def benchmark(row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", n
     store.commit()
     result = output.strip().splitlines()[-1] if output.strip() else ""
     return _telemetry(f"benchmark-{row}-{point}", "benchmark", nproc, started, {"result": result, "output": out})
+
+
+@app.function(image=trainer_image, gpu=f"{GPU_TYPE}:{RL_GPUS}", volumes={STORE: store}, timeout=2 * 3600)
+def profile(
+    config: str,
+    run_name: str,
+    model_dir: str = f"{STORE}/models/Inkling-2-Small",
+    nproc: int = RL_GPUS,
+    steps: int = 10,
+    overrides: str = "",
+) -> dict:
+    """A short SFT run of ``config`` at EP ``nproc`` under the torch profiler (steps 6-8 traced, a CUDA memory snapshot
+    over them, every rank), writing traces under ``profiles/<run_name>`` on the Volume for ``benchmarks/baseline.json``;
+    nothing is saved but the traces and the run's log."""
+    started = time.time()
+    trace_dir = f"{STORE}/profiles/{run_name}"
+    code = _stream(
+        [
+            "halo",
+            "launch",
+            "sft",
+            config,
+            "--nproc",
+            str(nproc),
+            f"--model_name_or_path={model_dir}",
+            f"--expert_parallel_size={nproc}",
+            f"--output_dir={trace_dir}/run",
+            f"--max_steps={steps}",
+            "--save_strategy=no",
+            "--eval_strategy=no",
+            "--logging_steps=1",
+            "--report_to=none",
+            "--enable_torch_profiler=true",
+            f"--profiler_output_dir={trace_dir}",
+            "--profiler_ranks=all",
+            "--profiler_record_memory_snapshot=true",
+            *overrides.split(),
+        ]
+    )
+    store.commit()
+    return _require_success(
+        _telemetry(f"profile-{run_name}", "profile", nproc, started, {"returncode": code, "output": trace_dir})
+    )
+
+
+@app.local_entrypoint()
+def bench(row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", gpus: int = RL_GPUS) -> None:
+    """``modal run halo_modal.py::bench --gpus 4`` resizes ``benchmark``'s container; the default is ``RL_GPUS``."""
+    sys.stdout.write(
+        json.dumps(benchmark.with_options(gpu=f"{GPU_TYPE}:{gpus}").remote(row, point, gpus), indent=2) + "\n"
+    )

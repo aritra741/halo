@@ -1,17 +1,17 @@
 # Inkling-2-Small — the SFT warm start of the sql_agent pipeline: LoRA r16 on the text tower's attention (the GRPO arms'
-# targets and rank) over the release's frozen NVFP4/MXFP8 experts, EP=4 on four B200s. It trains on the scripted
+# targets and rank) over the release's frozen NVFP4/MXFP8 experts, EP=2 on two B300s. It trains on the scripted
 # gold trajectories of the train split alone (list, describe, query, JSON answer under the compact policy prompt), so
 # the policy starts from the tool protocol and the answer format before GRPO.
 # Data: scripts/environments/preparation/prepare_sql_agent_dataset.py --seed 0 writes sft_train.jsonl, one row per train
 # task, with each row's `tools` schema exactly as the environment advertises it.
-# Launch: halo launch sft <this config> --nproc 4, or launcher-configs/modal/halo_modal.py::sft.
+# Launch: halo launch sft <this config> --nproc 2, or launcher-configs/modal/halo_modal.py::sft.
 
 # --- Model ---
 model_name_or_path: thinkingmachines/Inkling-2-Small
 pad_token: "<|endoftext|>"
 
 # --- Parallelism ---
-expert_parallel_size: 4
+expert_parallel_size: 2
 frozen_quantized_experts: true
 moe_balancing: none
 
@@ -34,7 +34,7 @@ packing: true
 max_length: 8192
 per_device_train_batch_size: 1
 per_device_eval_batch_size: 1
-gradient_accumulation_steps: 4
+gradient_accumulation_steps: 8
 gradient_checkpointing_kwargs:
   use_reentrant: true
 
@@ -42,10 +42,10 @@ gradient_checkpointing_kwargs:
 learning_rate: 1.0e-04
 lr_scheduler_type: cosine
 warmup_steps: 3
-num_train_epochs: 2.0  # ~1,580 rows of ~1.1k tokens pack into ~215 rows of 8,192: ~14 steps per epoch at DP4
+num_train_epochs: 2.0  # ~1,580 rows of ~1.1k tokens pack into ~215 rows of 8,192: ~14 steps per epoch at DP2, accumulation 8
 
 # --- Checkpointing & eval ---
-output_dir: checkpoints/inkling2-small-sql-agent-sft-ep4
+output_dir: checkpoints/inkling2-small-sql-agent-sft-ep2
 save_steps: 10
 save_total_limit: 2
 eval_strategy: steps

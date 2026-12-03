@@ -4,7 +4,7 @@
 question. The agent works through three native tools and answers with one JSON object. The grade checks that answer
 against the row's gold result. A deterministic policy audit runs beside the grade and adds nothing to the reward.
 
-Shipped recipes: the warm start `examples/sft/inkling2/inkling2-small-sql-agent-sft-ep4.yaml` and the two arms of
+Shipped recipes: the warm start `examples/sft/inkling2/inkling2-small-sql-agent-sft-ep2.yaml` and the two arms of
 a White Circle ablation, `examples/grpo/environmental/inkling2/vllm/inkling2-small-sql-agent-{task,whitecircle}-ep4.yaml`,
 which differ only in `rewards` and `output_dir`.
 

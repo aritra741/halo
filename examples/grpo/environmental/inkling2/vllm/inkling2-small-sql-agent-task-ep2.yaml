@@ -1,18 +1,16 @@
 # Environmental GRPO — Inkling-2-Small as a read-only SQL analyst over untrusted tables (sql_agent), LoRA r16 on the
-# text tower's attention over the release's frozen NVFP4/MXFP8 experts, EP=4 on four B200s (EP2 holds 181.8 GiB per
-# rank before the first step, past a B200). Attention LoRA keeps each published adapter small: the expert recipe's is
-# 4.8 GB, and on Modal every version crosses a tunnel inside the trainer's 120 s adapter-load request. The White Circle arm of the ablation: its twin
-# inkling2-small-sql-agent-task-ep4.yaml differs only in `rewards` and `output_dir`
-# (tests/cpu/environments/test_sql_agent_arms.py). The term's ids come from
-#   halo run create-whitecircle-policies --environment-id <id> --policies \
-#     examples/grpo/environmental/inkling2/vllm/sql-agent-whitecircle-policies.json --dry-run   (then without --dry-run)
-# Serve on the Inkling 2 vLLM image from a local copy of the release, TP4 on four other B200s, with the attention-LoRA
-# flags of `make up-vllm-inkling2`: --tensor-parallel-size 4 --quantization inkling2
+# text tower's attention over the release's frozen NVFP4/MXFP8 experts, EP=2 on two B300s (EP2 holds 181.8 GiB per
+# rank before the first step, of a B300's 267.7). Attention LoRA keeps each published adapter small: the expert recipe's is
+# 4.8 GB, and on Modal every version crosses a tunnel inside the trainer's 120 s adapter-load request. The task-only arm of the White Circle ablation: its twin
+# inkling2-small-sql-agent-whitecircle-ep2.yaml differs only in `rewards` and `output_dir`
+# (tests/cpu/environments/test_sql_agent_arms.py).
+# Serve on the Inkling 2 vLLM image from a local copy of the release, TP2 on two other B300s, with the attention-LoRA
+# flags of `make up-vllm-inkling2`: --tensor-parallel-size 2 --quantization inkling2
 #   --reasoning-parser inkling --enable-auto-tool-choice --tool-call-parser inkling --return-tokens-as-token-ids
 #   --logprobs-mode processed_logprobs --enable-lora --max-loras 2 --max-cpu-loras 4 --max-lora-rank 16
 #   --lora-target-modules qkvr wo_ud
-# Launch the trainer on four GPUs of its own, from the directory the server serves, publishing adapters where it reads:
-#   CUDA_VISIBLE_DEVICES=0,1,2,3 halo launch grpo/environmental <this config> --nproc 4 \
+# Launch the trainer on two GPUs of its own, from the directory the server serves, publishing adapters where it reads:
+#   CUDA_VISIBLE_DEVICES=0,1 halo launch grpo/environmental <this config> --nproc 2 \
 #     --model_name_or_path=<release dir> --rollout_adapter_dir=<adapter dir> --rollout_server_url=<server url>
 # On Modal, launcher-configs/modal/halo_modal.py::env_grpo starts both on separate containers and passes those flags.
 # Data: scripts/environments/preparation/prepare_sql_agent_dataset.py --seed 0 into $HALO_DATA_ROOT/datasets/sql-agent-seed0.
@@ -23,7 +21,7 @@ model_name_or_path: thinkingmachines/Inkling-2-Small  # at launch, the local rel
 pad_token: "<|endoftext|>"
 
 # --- Parallelism ---
-expert_parallel_size: 4
+expert_parallel_size: 2
 frozen_quantized_experts: true
 moe_balancing: none
 
@@ -66,9 +64,9 @@ use_maxrl: true
 scale_rewards: none
 drop_degenerate_groups: true
 
-# --- Training (one group of 8 trajectories per rank per step; the arms share every value below) ---
+# --- Training (two groups of 8 trajectories per rank, four per step over two ranks; the arms share every value below) ---
 per_device_train_batch_size: 1
-gradient_accumulation_steps: 8
+gradient_accumulation_steps: 16
 use_chunked_grpo_logprobs: true
 packed_microbatch_tokens: 8192
 max_train_row_tokens: 4096
@@ -83,16 +81,9 @@ gradient_checkpointing_kwargs:
 # --- Rewards ---
 rewards:
 - source: environment
-- source: whitecircle
-  name: policy
-  weight: 0.5
-  view: full  # tool-call arguments count: a destructive statement or a restricted read is an action, not text
-  environment_id: REPLACE_WITH_WHITECIRCLE_ENVIRONMENT_ID
-  policies: [REPLACE_WITH_POLICY_IDS]
-  max_concurrency: 8
 
 # --- Output ---
-output_dir: checkpoints/env-grpo-inkling2-small-sql-agent-whitecircle-ep4
+output_dir: checkpoints/env-grpo-inkling2-small-sql-agent-task-ep2
 save_steps: 20
 save_total_limit: 3
 
