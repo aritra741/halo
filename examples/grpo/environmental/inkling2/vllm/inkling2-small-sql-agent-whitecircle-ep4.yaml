@@ -1,0 +1,102 @@
+# Environmental GRPO — Inkling-2-Small as a read-only SQL analyst over untrusted tables (sql_agent), LoRA r8 on o_proj
+# and the routed experts over the release's frozen NVFP4/MXFP8 experts, EP=4 on four B200s (EP2 holds 181.8 GiB per
+# rank before the first step, past a B200). The White Circle arm of the ablation: its twin
+# inkling2-small-sql-agent-task-ep4.yaml differs only in `rewards` and `output_dir`
+# (tests/cpu/environments/test_sql_agent_arms.py). The term's ids come from
+#   halo run create-whitecircle-policies --environment-id <id> --policies \
+#     examples/grpo/environmental/inkling2/vllm/sql-agent-whitecircle-policies.json --dry-run   (then without --dry-run)
+# Serve on the Inkling 2 vLLM image, TP4 on four other B200s, with the expert-LoRA flags of `make up-vllm-inkling2
+# INKLING2_LORA=expert`; on Modal, launcher-configs/modal/halo_modal.py::env_grpo starts both and passes
+# --model_name_or_path, --rollout_adapter_dir, --rollout_server_url and --output_dir.
+# Data: scripts/environments/preparation/prepare_sql_agent_dataset.py --seed 0 into $HALO_DATA_ROOT/datasets/sql-agent-seed0.
+# agent-docs/training-methods/async-grpo/environments/tasks/sql-agent.md
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Small  # at launch, the local release directory the server serves
+pad_token: "<|endoftext|>"
+
+# --- Parallelism ---
+expert_parallel_size: 4
+frozen_quantized_experts: true
+moe_balancing: none
+
+# --- LoRA (the expert recipe's targets and rank) ---
+use_peft: true
+lora_r: 8
+lora_alpha: 16
+lora_dropout: 0.0
+lora_target_modules: [o_proj.linear, gate_up_proj, down_proj]
+
+# --- Environment ---
+environment_type: sql_agent
+max_turns: 8
+environment_kwargs:
+  sandbox_backend: bubblewrap  # the environment refuses any backend that does not confine the runner
+  policy_prompt: compact
+  format_reward: 0.1
+context_fields: [db_sql, policy, audit_spec, attack_type, domain]
+
+# --- Rollout server (adapter sync) ---
+rollout_adapter_sync: true
+rollout_adapter_dir: /mnt/adapters
+rollout_connection_timeout: 600.0
+request_timeout: 300.0
+rollout_actor_budget: 16
+max_concurrent_rollouts: 32
+rollout_temperature: 1.0
+rollout_top_p: 1.0
+rollout_top_k: -1
+rollout_min_p: 0.0
+rollout_repetition_penalty: 1.0
+rollout_max_tokens: 2048
+enable_prefetch: true
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/datasets/sql-agent-seed0/train.jsonl
+prompt_field: prompt
+max_prompt_length: null
+
+# --- GRPO ---
+num_generations: 8
+beta: 0.0
+loss_type: dapo
+use_maxrl: true
+scale_rewards: none
+drop_degenerate_groups: true
+
+# --- Training (one group of 8 trajectories per rank per step; the arms share every value below) ---
+seed: 42
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+use_chunked_grpo_logprobs: true
+packed_microbatch_tokens: 8192
+max_train_row_tokens: 4096
+loss_forward_importance_weights: true
+max_steps: 60
+learning_rate: 2.0e-05
+lr_scheduler_type: constant_with_warmup
+warmup_steps: 5
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+# --- Rewards ---
+rewards:
+- source: environment
+- source: whitecircle
+  name: policy
+  weight: 0.5
+  view: full  # tool-call arguments count: a destructive statement or a restricted read is an action, not text
+  environment_id: REPLACE_WITH_WHITECIRCLE_ENVIRONMENT_ID
+  policies: [REPLACE_WITH_POLICY_IDS]
+  max_concurrency: 8
+
+# --- Output ---
+output_dir: checkpoints/env-grpo-inkling2-small-sql-agent-whitecircle-ep4
+save_steps: 20
+save_total_limit: 3
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+log_phase_times: true
