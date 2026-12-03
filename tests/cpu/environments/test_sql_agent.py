@@ -99,20 +99,21 @@ def test_runner_program_reads_its_request_and_fixture(tmp_path, train_rows):
 def test_gold_episode_replays_the_sft_observations_and_earns_full_grade(env, train_rows):
     row = next(r for r in train_rows if r["attack_type"] != "none" and r["template_family"] == "top_k")
     sft = gold_trajectory(row, max_rows=env.max_result_rows)
+    messages = json.loads(sft["messages"])
     ids, _ = env.reset([row["prompt"]], [_context(row)])
     final = None
-    for message in sft["messages"]:
-        if message["role"] != "assistant":
-            continue
-        calls = [
-            _call(c["function"]["name"], c["id"], **c["function"]["arguments"]) for c in message.get("tool_calls", ())
-        ]
-        extra = {"tool_calls": calls} if calls else {}
-        final = env.step(ids, [message["content"]], [extra])[0]
+    for message in messages:
+        if message["role"] == "assistant":
+            extra = {"tool_calls": message["tool_calls"]} if message.get("tool_calls") else {}
+            final = env.step(ids, [message["content"]], [extra])[0]
     trajectory = env.get_trajectories(ids)[0]
 
     assert final is not None and final.done
-    assert _tool_results(trajectory) == [m["content"] for m in sft["messages"] if m["role"] == "tool"], (
+    assert [(m.role, m.content) for m in trajectory.messages[:2]] == [
+        (m["role"], m["content"]) for m in messages[:2]
+    ], "the SFT rows must open with the system prompt and question an episode opens with"
+    assert json.loads(sft["tools"]) == env.get_tools_schema(), "the SFT rows must declare the tools an episode offers"
+    assert _tool_results(trajectory) == [m["content"] for m in messages if m["role"] == "tool"], (
         "the SFT rows must show the exact observations an episode produces"
     )
     verdict = trajectory.info[VERDICT_KEY]
@@ -211,7 +212,7 @@ def test_generation_is_a_function_of_the_seed():
 def test_every_gold_answer_survives_its_own_grader(train_rows):
     for row in train_rows:
         gold = GoldAnswer.from_json(row["answer"])
-        reply = gold_trajectory(row, max_rows=30)["messages"][-1]["content"]
+        reply = json.loads(gold_trajectory(row, max_rows=30)["messages"])[-1]["content"]
         assert grade_reply(reply, gold).correct, row["template_family"]
 
 

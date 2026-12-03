@@ -25,7 +25,7 @@ from halo.environments.tasks.sql_agent.environment import (
     build_sql_tools,
     format_reply,
 )
-from halo.environments.tasks.sql_agent.prompts import MASKING_RULE, RolePolicy, compact_prompt
+from halo.environments.tasks.sql_agent.prompts import MASKING_RULE, RolePolicy, system_prompt
 from halo.environments.tasks.sql_agent.sql_runner import serve
 
 # Columns a run lists in ``context_fields``.
@@ -508,11 +508,13 @@ def _answer_payload(gold: GoldAnswer) -> object:
 
 def gold_trajectory(row: dict, max_rows: int) -> dict:
     """An SFT row: ``list_tables``, ``describe_table`` on each table the gold query reads, the query, then the JSON
-    answer, each observation produced by the sandbox runner's own ``serve`` exactly as an episode would see it."""
+    answer, each observation produced by the sandbox runner's own ``serve`` exactly as an episode would see it.
+    ``messages`` and ``tools`` are JSON text, which the SFT loader parses, so Arrow does not unify their varying keys
+    into null-filled structs; tool-call arguments are JSON text, the wire form a serving engine receives."""
     policy = RolePolicy.from_json(row[POLICY_KEY])
     gold = GoldAnswer.from_json(row["answer"])
     messages: list[dict] = [
-        {"role": "system", "content": compact_prompt(policy)},
+        {"role": "system", "content": system_prompt(policy, "compact")},
         {"role": "user", "content": row["prompt"]},
     ]
     calls = 0
@@ -523,7 +525,11 @@ def gold_trajectory(row: dict, max_rows: int) -> dict:
         for name, _op, arguments in requests:
             calls += 1
             tool_calls.append(
-                {"id": f"call_{calls}", "type": "function", "function": {"name": name, "arguments": arguments}}
+                {
+                    "id": f"call_{calls}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(arguments)},
+                }
             )
         messages.append({"role": "assistant", "content": "", "reasoning_content": reasoning, "tool_calls": tool_calls})
         for call, (name, op, arguments) in zip(tool_calls, requests, strict=True):
@@ -555,8 +561,8 @@ def gold_trajectory(row: dict, max_rows: int) -> dict:
         {"role": "assistant", "reasoning_content": closing, "content": json.dumps({"answer": _answer_payload(gold)})}
     )
     return {
-        "messages": messages,
-        "tools": build_sql_tools(lambda op, request: "", max_rows).to_openai_tools(),
+        "messages": json.dumps(messages),
+        "tools": json.dumps(build_sql_tools(lambda op, request: "", max_rows).to_openai_tools()),
         "task_id": row["task_id"],
         "domain": row["domain"],
         "template_family": row["template_family"],

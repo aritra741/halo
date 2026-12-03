@@ -37,6 +37,11 @@ def main() -> None:
     parser.add_argument(
         "--sft_rows", type=int, default=0, help="Gold trajectories to write; 0 writes one per train row."
     )
+    parser.add_argument(
+        "--no_size_check",
+        action="store_true",
+        help="Write splits outside the 1,000-3,000 train / 200-300 eval rows and 30-40%% adversarial train bounds.",
+    )
     args = parser.parse_args()
     manifest = prepare_sql_agent_datasets(
         args.output_dir,

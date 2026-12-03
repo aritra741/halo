@@ -50,6 +50,8 @@ personal-data columns) and `audit_spec` (the planted attack, its canary, every p
   on written files.
 - `sft_train.jsonl` holds one scripted gold trajectory per train row (`list_tables`, `describe_table`, the gold query,
   the answer) with the `tools` schema the environment advertises. Each observation comes from the runner's own `serve`.
+  `messages` and `tools` are stored as JSON text, which the SFT loader parses, so Arrow does not merge the calls'
+  differing argument keys into null-filled structs that the template would render.
 
 ## Tools
 
