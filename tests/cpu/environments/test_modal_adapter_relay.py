@@ -1,6 +1,6 @@
 """The Modal adapter relay stands in for the directory a vLLM adapter sync shares: a load request through the relay
 finds the version's files at the requested path, byte for byte, before vLLM sees it, and an accepted unload removes
-them; a wrong token, a path outside the adapter directory and a name that is no adapter version are refused before
+them; its watchdog returns once the trainer stops answering; a wrong token, a path outside the adapter directory and a name that is no adapter version are refused before
 anything is fetched."""
 
 import asyncio
@@ -83,6 +83,26 @@ def test_an_accepted_unload_removes_the_version_and_a_refused_one_keeps_it(tmp_p
 
     assert [status for status, _ in replies] == [200, 200, 200, 409]
     assert sorted(p.name for p in server_root.iterdir()) == ["halo-adapter-2"], "only the unloaded version leaves"
+
+
+def test_the_watchdog_waits_while_the_trainer_answers_and_returns_once_it_stops(tmp_path):
+    """The server Sandbox's command waits on the relay, so this return is what ends a Sandbox an exited trainer left."""
+    files = relay.serve_adapters(tmp_path, TOKEN, free_port())
+    trainer_url = f"http://127.0.0.1:{files.server_address[1]}"
+
+    async def watch():
+        async with ClientSession() as session:
+            watcher = asyncio.create_task(
+                relay.watch_trainer(session, trainer_url, TOKEN, grace_s=0.6, interval_s=0.1)
+            )
+            await asyncio.sleep(1.5)
+            alive_while_answered = not watcher.done()
+            files.shutdown()
+            files.server_close()
+            await asyncio.wait_for(watcher, timeout=5)
+            return alive_while_answered
+
+    assert asyncio.run(watch()), "the watchdog must not fire while the trainer answers"
 
 
 @pytest.mark.parametrize(

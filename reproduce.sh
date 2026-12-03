@@ -46,8 +46,8 @@ train_smoke() {
   modal run "$APP::fetch_model" --repo-id thinkingmachines/Inkling-2-Small
   modal run "$APP::prepare_data" --seed "$SEED"
   modal run "$APP::sft" --config "$SFT_CONFIG" --run-name smoke-sft --overrides "--max_steps=5 --save_steps=5"
-  modal run "$APP::env_grpo" --config "$TASK_ARM" --run-name smoke-task --overrides "--max_steps=3"
-  modal run "$APP::env_grpo" --config "$WC_ARM" --run-name smoke-whitecircle --overrides "--max_steps=3"
+  modal run "$APP::env_grpo" --config "$TASK_ARM" --run-name smoke-task --overrides "--max_steps=3" --server-hours 1
+  modal run "$APP::env_grpo" --config "$WC_ARM" --run-name smoke-whitecircle --overrides "--max_steps=3" --server-hours 1
 }
 
 train_full() {

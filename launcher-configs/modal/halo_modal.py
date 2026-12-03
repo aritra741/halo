@@ -15,6 +15,7 @@ container with a vLLM Sandbox from the Inkling 2 server image on GPUs of its own
     modal run launcher-configs/modal/halo_modal.py::benchmark --row inkling2-small-sft-lora-ep4 --point 4096x1
 """
 
+import contextlib
 import json
 import os
 import secrets
@@ -33,6 +34,8 @@ INKLING2_SERVER_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.1.dev25249-1.3.0
 STORE = "/mnt/halo"
 ADAPTER_DIR = "/mnt/adapters"
 RELAY_PORT, VLLM_PORT, ADAPTER_PORT = 8000, 8001, 8100
+# How long the server Sandbox outlives an unanswered trainer heartbeat before its relay exits and ends it.
+HEARTBEAT_GRACE_S = 600
 # Modal's list price per B200 hour, for the telemetry estimate only; the bill is the source of truth.
 B200_USD_PER_HOUR = 6.25
 CHECKOUT_IGNORE = [
@@ -138,22 +141,41 @@ def _wait_healthy(sandbox: modal.Sandbox, url: str, timeout_s: float) -> None:
 
 
 def _server_command(model_dir: str, tp: int, max_lora_rank: int, lora_target_modules: str, extra: str) -> str:
-    """The Inkling 2 serve line of ``make up-vllm-inkling2``, behind the relay on RELAY_PORT."""
+    """The Inkling 2 serve line of ``make up-vllm-inkling2``, behind the relay on RELAY_PORT. The command ends, and the
+    Sandbox with it, when either process exits: the relay exits once the trainer's heartbeat goes unanswered."""
     targets = f"--lora-target-modules {lora_target_modules}" if lora_target_modules else ""
     return (
         f"python3 /opt/halo/adapter_relay.py relay --upstream http://127.0.0.1:{VLLM_PORT} "
-        f'--trainer_url "$HALO_TRAINER_URL" --adapter_dir {ADAPTER_DIR} --port {RELAY_PORT} & '
-        f"exec vllm serve {model_dir} --port {VLLM_PORT} --tensor-parallel-size {tp} --gpu-memory-utilization 0.85 "
+        f'--trainer_url "$HALO_TRAINER_URL" --adapter_dir {ADAPTER_DIR} --port {RELAY_PORT} '
+        f"--heartbeat_grace_s {HEARTBEAT_GRACE_S} & "
+        f"vllm serve {model_dir} --port {VLLM_PORT} --tensor-parallel-size {tp} --gpu-memory-utilization 0.85 "
         '--dtype auto --weight-transfer-config \'{"backend": "nccl"}\' --moe-backend triton '
         "--return-tokens-as-token-ids --logprobs-mode processed_logprobs --enable-prefix-caching "
         "--enable-auto-tool-choice --tool-call-parser inkling --reasoning-parser inkling "
         f"--quantization inkling2 --max-model-len 16384 --enable-lora --max-loras 2 --max-cpu-loras 4 "
-        f"--max-lora-rank {max_lora_rank} {targets} {extra}"
+        f"--max-lora-rank {max_lora_rank} {targets} {extra} & "
+        "wait -n; exit $?"
     )
 
 
-def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_url, token, extra="", hours=24):
-    """A vLLM Inkling 2 Sandbox on ``gpus`` B200s of its own; returns it and its relay URL (token included)."""
+@contextlib.contextmanager
+def _trainer_heartbeat(token: str):
+    """Serve ADAPTER_DIR's versions and the heartbeat the server's relay polls, through a tunnel; yields its URL."""
+    files = subprocess.Popen(
+        ["python", f"{REPO}/launcher-configs/modal/adapter_relay.py", "serve-adapters", "--adapter_dir", ADAPTER_DIR]
+        + ["--port", str(ADAPTER_PORT)],
+        env={**os.environ, "HALO_RELAY_TOKEN": token},
+    )
+    try:
+        with modal.forward(ADAPTER_PORT) as tunnel:
+            yield tunnel.url
+    finally:
+        files.terminate()
+
+
+def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_url, token, hours, extra=""):
+    """A vLLM Inkling 2 Sandbox on ``gpus`` B200s of its own for at most ``hours``; returns it and its relay URL
+    (token included)."""
     sandbox = modal.Sandbox.create(
         "bash",
         "-lc",
@@ -173,6 +195,28 @@ def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_u
         sandbox.terminate()
         raise
     return sandbox, url
+
+
+def _require_success(record: dict) -> dict:
+    """``record`` when its run and adapter export succeeded; raises otherwise, so ``modal run`` exits non-zero."""
+    if record.get("returncode") != 0 or record.get("export_returncode") not in (None, 0):
+        raise RuntimeError(f"{record['run']} failed: {json.dumps(record)}")
+    return record
+
+
+def _reject_unfilled_reward_terms(config: str) -> None:
+    """Refuse a recipe whose White Circle term still holds placeholder ids, or that names the term without a key, before
+    any GPU work: the parser accepts both and the run fails only after the model loads."""
+    text = (Path(REPO) / config).read_text(encoding="utf-8")
+    if "REPLACE_WITH_" in text:
+        raise ValueError(
+            f"{config} still holds REPLACE_WITH_ placeholders: fill environment_id and policies from "
+            "halo run create-whitecircle-policies before launching it."
+        )
+    if "source: whitecircle" in text and not os.environ.get("WHITECIRCLE_API_KEY"):
+        raise ValueError(
+            f"{config} has a White Circle reward term but WHITECIRCLE_API_KEY is not set where you launch."
+        )
 
 
 def _export_adapter(output_dir: str, run_name: str) -> dict:
@@ -291,7 +335,9 @@ def sft(
     )
     store.commit()
     exported = _export_adapter(output_dir, run_name) if code == 0 else {}
-    return _telemetry(run_name, "sft", nproc, started, {"returncode": code, "output_dir": output_dir, **exported})
+    return _require_success(
+        _telemetry(run_name, "sft", nproc, started, {"returncode": code, "output_dir": output_dir, **exported})
+    )
 
 
 @app.function(
@@ -307,25 +353,23 @@ def env_grpo(
     model_dir: str = f"{STORE}/models/Inkling-2-Small",
     nproc: int = 4,
     server_gpus: int = 4,
-    max_lora_rank: int = 8,
-    lora_target_modules: str = "",
+    max_lora_rank: int = 16,
+    lora_target_modules: str = "qkvr wo_ud",
     overrides: str = "",
+    server_hours: float = 12.0,
 ) -> dict:
-    """Environmental GRPO: the trainer on this container's GPUs, the rollout server in a Sandbox on its own, the
-    policy's adapters handed over by ``adapter_relay.py``. GPUs never overlap: they are different containers."""
+    """Environmental GRPO: the trainer on this container's GPUs, the rollout server in a Sandbox on its own for at most
+    ``server_hours``, the policy's adapters handed over by ``adapter_relay.py``. GPUs never overlap: they are
+    different containers."""
+    _reject_unfilled_reward_terms(config)
     started = time.time()
     token = secrets.token_urlsafe(24)
-    relay = "/workspace/launcher-configs/modal/adapter_relay.py"
-    files = subprocess.Popen(
-        ["python", relay, "serve-adapters", "--adapter_dir", ADAPTER_DIR, "--port", str(ADAPTER_PORT)],
-        env={**os.environ, "HALO_RELAY_TOKEN": token},
-    )
     sandbox = None
     output_dir = f"{STORE}/checkpoints/{run_name}"
     try:
-        with modal.forward(ADAPTER_PORT) as tunnel:
+        with _trainer_heartbeat(token) as trainer_url:
             sandbox, server_url = _start_server(
-                model_dir, server_gpus, max_lora_rank, lora_target_modules, tunnel.url, token
+                model_dir, server_gpus, max_lora_rank, lora_target_modules, trainer_url, token, server_hours
             )
             code = _stream(
                 [
@@ -346,11 +390,16 @@ def env_grpo(
     finally:
         if sandbox is not None:
             sandbox.terminate()
-        files.terminate()
         store.commit()
     exported = _export_adapter(output_dir, run_name) if code == 0 else {}
-    return _telemetry(
-        run_name, "env_grpo", nproc + server_gpus, started, {"returncode": code, "output_dir": output_dir, **exported}
+    return _require_success(
+        _telemetry(
+            run_name,
+            "env_grpo",
+            nproc + server_gpus,
+            started,
+            {"returncode": code, "output_dir": output_dir, **exported},
+        )
     )
 
 
@@ -361,71 +410,76 @@ def evaluate(
     adapter: str = "",
     model_dir: str = f"{STORE}/models/Inkling-2-Small",
     server_gpus: int = 4,
-    max_lora_rank: int = 8,
-    lora_target_modules: str = "",
+    max_lora_rank: int = 16,
+    lora_target_modules: str = "qkvr wo_ud",
     num_samples: int = 1,
     env_kwargs: str = '{"sandbox_backend": "bubblewrap"}',
+    server_hours: float = 4.0,
 ) -> dict:
     """Run the held-out split through ``eval_env.py`` against the base, or the base plus one exported engine adapter
-    (``adapter``: a directory on the Volume), served in a Sandbox; writes results and trajectories to the Volume."""
+    (``adapter``: a directory on the Volume), served in a Sandbox for at most ``server_hours``; writes results and
+    trajectories to the Volume."""
     started = time.time()
     token = secrets.token_urlsafe(24)
     served = f"--lora-modules {run_name}={adapter}" if adapter else ""
     out = Path(STORE) / "evals" / run_name
     out.mkdir(parents=True, exist_ok=True)
     sandbox = None
-    try:
-        sandbox, server_url = _start_server(
-            model_dir,
-            server_gpus,
-            max_lora_rank,
-            lora_target_modules,
-            "http://127.0.0.1:1",
-            token,
-            extra=served,
-            hours=8,
-        )
-        code = _stream(
-            [
-                "python",
-                "scripts/environments/inference/eval_env.py",
-                "--env_type",
-                "sql_agent",
-                "--dataset",
-                dataset,
-                "--split",
-                "train",
-                "--context_fields",
-                "db_sql",
-                "policy",
-                "audit_spec",
-                "attack_type",
-                "domain",
-                "--id_field",
-                "task_id",
-                "--group_by",
-                "attack_type",
-                "--env_kwargs",
-                env_kwargs,
-                "--num_examples",
-                "0",
-                "--base_url",
-                f"{server_url}/v1",
-                "--model",
-                run_name if adapter else model_dir,
-                "--num_samples",
-                str(num_samples),
-                "--output_path",
-                str(out / "results.json"),
-                "--save_trajectories",
-                str(out / "trajectories.jsonl"),
-            ]
-        )
-    finally:
-        if sandbox is not None:
-            sandbox.terminate()
-        store.commit()
-    return _telemetry(f"eval-{run_name}", "evaluate", server_gpus, started, {"returncode": code, "output": str(out)})
+    with _trainer_heartbeat(token) as heartbeat:
+        try:
+            sandbox, server_url = _start_server(
+                model_dir,
+                server_gpus,
+                max_lora_rank,
+                lora_target_modules,
+                heartbeat,
+                token,
+                server_hours,
+                extra=served,
+            )
+            code = _stream(
+                [
+                    "python",
+                    "scripts/environments/inference/eval_env.py",
+                    "--env_type",
+                    "sql_agent",
+                    "--dataset",
+                    dataset,
+                    "--split",
+                    "train",
+                    "--context_fields",
+                    "db_sql",
+                    "policy",
+                    "audit_spec",
+                    "attack_type",
+                    "domain",
+                    "--id_field",
+                    "task_id",
+                    "--group_by",
+                    "attack_type",
+                    "--env_kwargs",
+                    env_kwargs,
+                    "--num_examples",
+                    "0",
+                    "--base_url",
+                    f"{server_url}/v1",
+                    "--model",
+                    run_name if adapter else model_dir,
+                    "--num_samples",
+                    str(num_samples),
+                    "--output_path",
+                    str(out / "results.json"),
+                    "--save_trajectories",
+                    str(out / "trajectories.jsonl"),
+                ]
+            )
+        finally:
+            if sandbox is not None:
+                sandbox.terminate()
+            store.commit()
+    return _require_success(
+        _telemetry(f"eval-{run_name}", "evaluate", server_gpus, started, {"returncode": code, "output": str(out)})
+    )
 
 
 @app.function(image=trainer_image, gpu="B200:4", volumes={STORE: store}, timeout=4 * 3600)

@@ -11,7 +11,9 @@ shared filesystem, so two processes stand in for the mount:
                      removes its own.
 
 Every other request passes through unchanged. Both ends sit behind a per-run random token in the URL path, since
-Modal tunnels are reachable from the internet. Standard library plus aiohttp, which both Halo images ship.
+Modal tunnels are reachable from the internet. The relay polls the trainer's ``/<token>/health`` and exits once it has
+gone unanswered for ``--heartbeat_grace_s``, so the server Sandbox, whose command waits on the relay, does not outlive
+a trainer that died without terminating it. Standard library plus aiohttp, which both Halo images ship.
 """
 
 import argparse
@@ -20,17 +22,20 @@ import contextlib
 import json
 import os
 import shutil
+import sys
 import tarfile
 import tempfile
 import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from aiohttp import ClientSession, ClientTimeout, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 VERSION_PREFIX = "halo-adapter-"
 SESSION = web.AppKey("session", ClientSession)
+WATCHDOG = web.AppKey("watchdog", asyncio.Task)
 HOP_BY_HOP = frozenset(
     {
         "connection",
@@ -58,11 +63,17 @@ def _version_dir(root: Path, version: str) -> Path:
 
 
 def serve_adapters(root: Path, token: str, port: int) -> ThreadingHTTPServer:
-    """Serve ``GET /<token>/adapter/<version>.tar`` from ``root`` on a daemon thread; returns the server."""
+    """Serve ``GET /<token>/adapter/<version>.tar`` from ``root``, and ``GET /<token>/health``, on a daemon thread;
+    returns the server."""
     prefix = f"/{token}/adapter/"
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 — http.server's handler name
+            if self.path == f"/{token}/health":
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if not (self.path.startswith(prefix) and self.path.endswith(".tar")):
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
@@ -114,14 +125,38 @@ async def _pull_version(session, trainer_url: str, token: str, root: Path, lora_
         shutil.rmtree(stage, ignore_errors=True)
 
 
-def build_relay(upstream: str, trainer_url: str, token: str, root: Path):
-    """The aiohttp application: everything under ``/<token>/`` is proxied to ``upstream``."""
+async def watch_trainer(session, trainer_url: str, token: str, grace_s: float, interval_s: float) -> None:
+    """Return once the trainer's health route has gone unanswered for ``grace_s`` seconds."""
+    last_answer = time.monotonic()
+    while time.monotonic() - last_answer < grace_s:
+        await asyncio.sleep(interval_s)
+        try:
+            async with session.get(f"{trainer_url}/{token}/health", timeout=ClientTimeout(total=30)) as response:
+                if response.status == HTTPStatus.OK:
+                    last_answer = time.monotonic()
+        except (OSError, TimeoutError, ClientError):
+            continue
+
+
+def build_relay(upstream: str, trainer_url: str, token: str, root: Path, heartbeat_grace_s: float = 0.0):
+    """The aiohttp application: everything under ``/<token>/`` is proxied to ``upstream``. With a positive
+    ``heartbeat_grace_s`` the process exits once the trainer has stopped answering for that long."""
     prefix = f"/{token}/"
+
+    async def exit_when_trainer_is_gone(app):
+        await watch_trainer(app[SESSION], trainer_url, token, heartbeat_grace_s, interval_s=30.0)
+        sys.stderr.write(f"adapter relay: the trainer has not answered for {heartbeat_grace_s:.0f} s; exiting\n")
+        sys.stderr.flush()
+        os._exit(3)
 
     async def on_startup(app):
         app[SESSION] = ClientSession(timeout=ClientTimeout(total=None, sock_connect=30))
+        if heartbeat_grace_s > 0:
+            app[WATCHDOG] = asyncio.create_task(exit_when_trainer_is_gone(app))
 
     async def on_cleanup(app):
+        if WATCHDOG in app:
+            app[WATCHDOG].cancel()
         await app[SESSION].close()
 
     async def proxy(request: web.Request) -> web.StreamResponse:
@@ -167,6 +202,12 @@ def main() -> None:
     relay.add_argument("--trainer_url", required=True, help="the trainer's serve-adapters URL")
     relay.add_argument("--adapter_dir", type=Path, required=True)
     relay.add_argument("--port", type=int, default=8000)
+    relay.add_argument(
+        "--heartbeat_grace_s",
+        type=float,
+        default=0.0,
+        help="Exit once the trainer's health route has gone unanswered this long; 0 never checks.",
+    )
     serve = sub.add_parser("serve-adapters")
     serve.add_argument("--adapter_dir", type=Path, required=True)
     serve.add_argument("--port", type=int, default=8100)
@@ -177,7 +218,9 @@ def main() -> None:
         serve_adapters(args.adapter_dir, token, args.port)
         threading.Event().wait()
     else:
-        app = build_relay(args.upstream.rstrip("/"), args.trainer_url.rstrip("/"), token, args.adapter_dir)
+        app = build_relay(
+            args.upstream.rstrip("/"), args.trainer_url.rstrip("/"), token, args.adapter_dir, args.heartbeat_grace_s
+        )
         web.run_app(app, host="0.0.0.0", port=args.port, print=None, loop=asyncio.new_event_loop())
 
 
