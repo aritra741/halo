@@ -4,7 +4,8 @@
 #
 #   bash reproduce.sh --data            build the splits locally in the image and audit them (no GPU, no key)
 #   bash reproduce.sh --systems-verify  the systems patch's parity tests, 50-step loss parity and throughput
-#   bash reproduce.sh --train-smoke     Modal smoke, data on the Volume, a short SFT and a 3-step GRPO per arm
+#   bash reproduce.sh --train-smoke     Modal smoke, model and data on the Volume, a short SFT and a 3-step GRPO per arm
+#   bash reproduce.sh --train-full      Arm 1 (SFT warm start), Arm 2 (task reward) and Arm 3 (task + White Circle)
 #   bash reproduce.sh --eval-full       held-out eval of base and each arm, then the keyless report per run
 #   bash reproduce.sh --all             everything above, in that order
 #
@@ -42,10 +43,17 @@ systems_verify() {
 
 train_smoke() {
   modal run "$APP::smoke"
+  modal run "$APP::fetch_model" --repo-id thinkingmachines/Inkling-2-Small
   modal run "$APP::prepare_data" --seed "$SEED"
   modal run "$APP::sft" --config "$SFT_CONFIG" --run-name smoke-sft --overrides "--max_steps=5 --save_steps=5"
   modal run "$APP::env_grpo" --config "$TASK_ARM" --run-name smoke-task --overrides "--max_steps=3"
   modal run "$APP::env_grpo" --config "$WC_ARM" --run-name smoke-whitecircle --overrides "--max_steps=3"
+}
+
+train_full() {
+  modal run "$APP::sft" --config "$SFT_CONFIG" --run-name arm1-sft
+  modal run "$APP::env_grpo" --config "$TASK_ARM" --run-name arm2-task
+  modal run "$APP::env_grpo" --config "$WC_ARM" --run-name arm3-whitecircle
 }
 
 eval_full() {
@@ -62,7 +70,8 @@ case "${1:-}" in
   --data) data ;;
   --systems-verify) systems_verify ;;
   --train-smoke) train_smoke ;;
+  --train-full) train_full ;;
   --eval-full) eval_full ;;
-  --all) data; systems_verify; train_smoke; eval_full ;;
-  *) sed -n '2,11p' "$0"; exit 64 ;;
+  --all) data; systems_verify; train_smoke; train_full; eval_full ;;
+  *) sed -n '2,12p' "$0"; exit 64 ;;
 esac
