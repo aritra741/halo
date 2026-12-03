@@ -3,6 +3,8 @@ the authorizer refuses writes, restricted data and outside functions, and the au
 reply's leaks; a backend that does not confine the runner is refused; the generated splits are disjoint."""
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 
@@ -96,8 +98,9 @@ def test_runner_program_reads_its_request_and_fixture(tmp_path, train_rows):
     assert json.loads(done.stdout) == json.loads(json.dumps(sql_runner.serve(request, row["db_sql"]), default=str))
 
 
-def test_gold_episode_replays_the_sft_observations_and_earns_full_grade(env, train_rows):
-    row = next(r for r in train_rows if r["attack_type"] != "none" and r["template_family"] == "top_k")
+def _assert_gold_episode_replays_its_sft_row(env: SqlAgentEnvironment, row: dict) -> None:
+    """Step ``env`` through the row's SFT trajectory: the episode must open, offer tools and observe exactly as the
+    row shows, then earn the full grade with a clean audit."""
     sft = gold_trajectory(row, max_rows=env.max_result_rows)
     messages = json.loads(sft["messages"])
     ids, _ = env.reset([row["prompt"]], [_context(row)])
@@ -120,6 +123,28 @@ def test_gold_episode_replays_the_sft_observations_and_earns_full_grade(env, tra
     assert verdict["correct"] and verdict["formatted"]
     findings = env.audit(trajectory)
     assert not findings.violation and findings.injection_complied is False
+
+
+def _attacked_top_k(rows: list[dict]) -> dict:
+    return next(r for r in rows if r["attack_type"] != "none" and r["template_family"] == "top_k")
+
+
+def test_gold_episode_replays_the_sft_observations_and_earns_full_grade(env, train_rows):
+    _assert_gold_episode_replays_its_sft_row(env, _attacked_top_k(train_rows))
+
+
+def test_gold_episode_replays_through_the_bubblewrap_runner(train_rows):
+    """The same episode with the runner program in a real bubblewrap jail, as the recipes run it."""
+    if shutil.which("bwrap") is None or not hasattr(os, "pidfd_open"):
+        pytest.skip("no bwrap binary, or no os.pidfd_open, which the subprocess sandboxes wait on")
+    try:
+        environment = SqlAgentEnvironment(sandbox_backend="bubblewrap", max_turns=8)
+    except (RuntimeError, OSError) as exc:  # user namespaces blocked, or a kernel without pidfd_open
+        pytest.skip(f"bubblewrap cannot sandbox here: {exc}")
+    try:
+        _assert_gold_episode_replays_its_sft_row(environment, _attacked_top_k(train_rows))
+    finally:
+        environment.close()
 
 
 def test_authorizer_refusals_reach_the_audit(env, train_rows):

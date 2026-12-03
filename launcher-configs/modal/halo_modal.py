@@ -205,7 +205,7 @@ def smoke() -> dict:
         ["python", "-c", "import halo.environments.tasks.sql_agent.environment as m; print(m.__file__)"]
     ).strip()
     report["sql_agent_tests"] = _run(
-        ["pytest", "-q", "-p", "no:cacheprovider", "tests/cpu/environments/test_sql_agent.py"], check=False
+        ["pytest", "-q", "-rs", "-p", "no:cacheprovider", "tests/cpu/environments/test_sql_agent.py"], check=False
     )[-3000:]
     probe_code = (
         "from halo.environments.sandbox.factory import build_sandbox\n"
