@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "date": "2026-12-03",
+  "run": "profile-ep2-sft-8k",
+  "config": "examples/sft/inkling2/inkling2-small-sql-agent-sft-ep2.yaml",
+  "hardware": "2x B300 (Modal), EP2, DP2, attention LoRA r16, frozen NVFP4/MXFP8 expert banks, packing to 8192, grad accumulation 8",
+  "throughput": {
+    "steady_step_s": 48.0,
+    "attended_tokens_per_step": 124000,
+    "tokens_per_s_per_gpu": 1290,
+    "note": "steps 3-8 outside the profiled window; profiled steps measured 47.3 s each on the GPU"
+  },
+  "cuda_time_share_profiled_steps": {
+    "total_cuda_s_3_steps_rank0": 140.09,
+    "ep.expert_compute": 0.311,
+    "frozen_bank.dequantize_fused[nvfp4]": 0.253,
+    "frozen_bank.dequantize_fused[mxfp8]": 0.050,
+    "frozen_bank_dequant_total": 0.303,
+    "aten::_grouped_mm (expert GEMMs)": 0.082,
+    "flex_attention forward + backward (inkling2_relative_flex)": 0.079,
+    "aten::copy_": 0.108,
+    "aten::mul": 0.092
+  },
+  "bottlenecks": [
+    "Frozen expert-bank dequantization is the largest single cost: 6,912 launches in 3 steps at about 6.1 ms each, 30% of GPU time, about 3.7x the expert GEMMs it feeds. Each bank is dequantized in the forward and again in the backward (recompute), so the same weights are expanded to bf16 twice per microbatch.",
+    "Flex attention (inkling2_relative_flex) is about 8%: not the target.",
+    "copy_/mul elementwise traffic about 20%, much of it around the bank path (_FrozenBankGroupedMM self time 28.3 s)."
+  ],
+  "candidate_opt_target": "fuse dequant into the grouped GEMM (dequant tiles in-register, never materializing the bf16 bank) or reuse the forward's dequantized bank in the backward; the kernel lives in halo/kernels/lowp/frozen_bank.py (not sensitive), its caller in halo/distributed/expert_parallel/moe_layer/frozen_banks.py (sensitive)",
+  "memory": "memory snapshots mem-trace-rank0{0,1}.pickle written; peak breakdown not yet extracted (export_memory_timeline needs matplotlib, absent in the image)",
+  "traces": "Modal volume halo-whitecircle: profiles/ep2-sft-8k/{trace-cycle1-rank0{0,1}.trace.json.gz,top_ops.txt,mem-trace-rank0{0,1}.pickle}",
+  "cost_note": "profiler export took about 70 min on the GPUs (17:35 to 18:45 UTC); run cost $31.39 all-in. Future profiles: profiler_record_memory_snapshot only, or fewer active steps"
+}
