@@ -9,7 +9,7 @@
 #   bash reproduce.sh --eval-full       held-out eval of base and each arm, then the keyless report per run
 #   bash reproduce.sh --all             everything above, in that order
 #
-# WHITECIRCLE_API_KEY is needed only by the White Circle arm and its eval pass; HF_TOKEN only for a gated model.
+# WHITECIRCLE_API_KEY is needed only by the White Circle arm's training; the eval and its report are keyless.
 set -euo pipefail
 cd "$(dirname "$0")"
 

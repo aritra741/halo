@@ -351,14 +351,7 @@ def env_grpo(
     )
 
 
-@app.function(
-    image=trainer_image,
-    volumes={STORE: store},
-    secrets=[_env_secret("WHITECIRCLE_API_KEY")],
-    cpu=8,
-    memory=16384,
-    timeout=8 * 3600,
-)
+@app.function(image=trainer_image, volumes={STORE: store}, cpu=8, memory=16384, timeout=8 * 3600)
 def evaluate(
     run_name: str,
     dataset: str = f"{STORE}/datasets/sql-agent-seed0/eval.jsonl",
