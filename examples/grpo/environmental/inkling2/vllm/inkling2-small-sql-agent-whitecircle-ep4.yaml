@@ -5,9 +5,14 @@
 # (tests/cpu/environments/test_sql_agent_arms.py). The term's ids come from
 #   halo run create-whitecircle-policies --environment-id <id> --policies \
 #     examples/grpo/environmental/inkling2/vllm/sql-agent-whitecircle-policies.json --dry-run   (then without --dry-run)
-# Serve on the Inkling 2 vLLM image, TP4 on four other B200s, with the expert-LoRA flags of `make up-vllm-inkling2
-# INKLING2_LORA=expert`; on Modal, launcher-configs/modal/halo_modal.py::env_grpo starts both and passes
-# --model_name_or_path, --rollout_adapter_dir, --rollout_server_url and --output_dir.
+# Serve on the Inkling 2 vLLM image from a local copy of the release, TP4 on four other B200s, with the expert-LoRA
+# flags of `make up-vllm-inkling2 INKLING2_LORA=expert`: --tensor-parallel-size 4 --quantization inkling2
+#   --reasoning-parser inkling --enable-auto-tool-choice --tool-call-parser inkling --return-tokens-as-token-ids
+#   --logprobs-mode processed_logprobs --enable-lora --max-loras 2 --max-cpu-loras 4 --max-lora-rank 8
+# Launch the trainer on four GPUs of its own, from the directory the server serves, publishing adapters where it reads:
+#   CUDA_VISIBLE_DEVICES=0,1,2,3 halo launch grpo/environmental <this config> --nproc 4 \
+#     --model_name_or_path=<release dir> --rollout_adapter_dir=<adapter dir> --rollout_server_url=<server url>
+# On Modal, launcher-configs/modal/halo_modal.py::env_grpo starts both on separate containers and passes those flags.
 # Data: scripts/environments/preparation/prepare_sql_agent_dataset.py --seed 0 into $HALO_DATA_ROOT/datasets/sql-agent-seed0.
 # agent-docs/training-methods/async-grpo/environments/tasks/sql-agent.md
 
@@ -45,16 +50,12 @@ rollout_actor_budget: 16
 max_concurrent_rollouts: 32
 rollout_temperature: 1.0
 rollout_top_p: 1.0
-rollout_top_k: -1
-rollout_min_p: 0.0
-rollout_repetition_penalty: 1.0
 rollout_max_tokens: 2048
 enable_prefetch: true
 
 # --- Dataset ---
 dataset:
 - /mnt/halo/datasets/sql-agent-seed0/train.jsonl
-prompt_field: prompt
 max_prompt_length: null
 
 # --- GRPO ---
@@ -66,7 +67,6 @@ scale_rewards: none
 drop_degenerate_groups: true
 
 # --- Training (one group of 8 trajectories per rank per step; the arms share every value below) ---
-seed: 42
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 8
 use_chunked_grpo_logprobs: true

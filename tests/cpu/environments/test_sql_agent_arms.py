@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from halo.configs.rollout_arguments import RolloutSamplingArguments
 from tests.common.repo import REPO_ROOT
 
 ARMS = REPO_ROOT / "examples/grpo/environmental/inkling2/vllm"
@@ -35,17 +36,17 @@ def test_arms_run_the_sandboxed_sql_agent_under_the_shared_grpo_settings():
     task = _load(TASK)
     assert task["environment_type"] == "sql_agent"
     assert task["environment_kwargs"]["sandbox_backend"] in ("bubblewrap", "remote")
-    shared = {
-        "use_maxrl": True,
-        "drop_degenerate_groups": True,
-        "num_generations": 8,
-        "enable_prefetch": True,
-        "rollout_top_p": 1.0,
-        "rollout_top_k": -1,
-        "rollout_min_p": 0.0,
-        "rollout_repetition_penalty": 1.0,
-    }
+    shared = {"use_maxrl": True, "drop_degenerate_groups": True, "num_generations": 8, "enable_prefetch": True}
     assert {key: task[key] for key in shared} == shared
+    sampling = RolloutSamplingArguments(
+        **{key: value for key, value in task.items() if key in RolloutSamplingArguments.__dataclass_fields__}
+    )
+    assert (
+        sampling.rollout_top_p,
+        sampling.rollout_top_k,
+        sampling.rollout_min_p,
+        sampling.rollout_repetition_penalty,
+    ) == (1.0, -1, 0.0, 1.0), "the arms sample the policy's whole distribution, which the trainer's log-probs score"
 
 
 if __name__ == "__main__":
