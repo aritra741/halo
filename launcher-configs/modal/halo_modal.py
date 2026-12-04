@@ -591,6 +591,53 @@ def profile(
     )
 
 
+@app.function(image=trainer_image, gpu=f"{GPU_TYPE}:{RL_GPUS}", volumes={STORE: store}, timeout=2 * 3600)
+def timing(
+    config: str,
+    run_name: str,
+    model_dir: str = f"{STORE}/models/Inkling-2-Small",
+    nproc: int = RL_GPUS,
+    steps: int = 50,
+    overrides: str = "",
+) -> dict:
+    """A short SFT run of ``config`` at EP ``nproc`` with no profiler and nothing saved: one micro-batch per step, and
+    every step's loss, grad norm, step time, tokens/s/GPU and peak memory in the log (``enable_efficiency_metrics``),
+    for an A/B of a systems change against the same steps."""
+    started = time.time()
+    code = _stream(
+        [
+            "halo",
+            "launch",
+            "sft",
+            config,
+            "--nproc",
+            str(nproc),
+            f"--model_name_or_path={model_dir}",
+            f"--expert_parallel_size={nproc}",
+            f"--output_dir={STORE}/timing/{run_name}",
+            f"--max_steps={steps}",
+            "--gradient_accumulation_steps=1",
+            "--save_strategy=no",
+            "--eval_strategy=no",
+            "--logging_steps=1",
+            "--report_to=none",
+            "--enable_efficiency_metrics=true",
+            *overrides.split(),
+        ]
+    )
+    return _require_success(_telemetry(f"timing-{run_name}", "timing", nproc, started, {"returncode": code}))
+
+
+@app.function(image=trainer_image, gpu=f"{GPU_TYPE}:1", volumes={STORE: store}, timeout=1800)
+def gpu_script(script: str, args: str = "") -> dict:
+    """``python <script> <args>`` from the checkout on one GPU, for a kernel microbenchmark."""
+    started = time.time()
+    code = _stream(["python", script, *args.split()])
+    return _require_success(
+        _telemetry(f"gpu-script-{Path(script).stem}", "gpu_script", 1, started, {"returncode": code})
+    )
+
+
 @app.local_entrypoint()
 def bench(row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", gpus: int = RL_GPUS) -> None:
     """``modal run halo_modal.py::bench --gpus 4`` resizes ``benchmark``'s container; the default is ``RL_GPUS``."""
