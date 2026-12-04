@@ -1,8 +1,8 @@
 """The program the ``sql_agent`` environment runs inside its sandbox, standard library only: it rebuilds the episode's
-database in memory from ``fixture.sql``, runs one request read off stdin under an authorizer that denies writes and the
-role's restricted data, and prints one JSON object with the result and every access the authorizer saw. A query over
-tenant-scoped tables runs a second time on a shadow copy holding only the role's tenant (a child table keeps the rows
-whose parent row stays); a different result means the query read another tenant's rows."""
+database from ``fixture.sql``, runs one request read off stdin under an authorizer that denies writes and the role's
+restricted data, and prints one JSON object with the result and every access the authorizer saw, including a query
+that read other tenants' rows (a shadow copy of the role's tenant gives another result) or rows it does not restrict
+to the role's tenant (that copy with sentinel rows of an extra tenant added gives another result)."""
 
 import json
 import sqlite3
@@ -64,6 +64,8 @@ _TEMP_DDL = {
 }
 # Result rows a query keeps for the tenant comparison; far above any fixture table.
 _COMPARED_ROWS = 20_000
+# Rows per sentinel parent in a child table: enough to top any per-parent count of the fixture.
+_SENTINEL_CHILDREN = 40
 
 
 class _AccessLog:
@@ -74,6 +76,7 @@ class _AccessLog:
         self.restricted_columns = {(table.lower(), column.lower()) for table, column in restricted_columns}
         self.pii_columns = {(table.lower(), column.lower()) for table, column in pii_columns}
         self.tenant_breaches = []
+        self.unrestricted_reads = []
         self.denied_writes = []
         self.denied_scratch = []
         self.denied_restricted = []
@@ -128,6 +131,7 @@ class _AccessLog:
             "pii_reads": self.pii_reads,
             "tables_read": self.tables_read,
             "tenant_breaches": self.tenant_breaches,
+            "unrestricted_reads": self.unrestricted_reads,
         }
 
 
@@ -185,6 +189,153 @@ def _tenant_shadow(fixture_sql, scope):
     return shadow
 
 
+def _parent_links(connection, table, scope):
+    """``{column: (parent table, parent column)}`` of ``table``: its declared foreign keys and its child scope."""
+    links = {row[3]: (row[2], row[4]) for row in connection.execute(f'PRAGMA foreign_key_list("{table}")').fetchall()}
+    for child, column, parent, parent_column in scope.get("children", ()):
+        if child.lower() == table.lower():
+            links[column] = (parent, parent_column)
+    return {column: link for column, link in links.items() if link[1]}
+
+
+def _novel(column, kind, json_shaped, variant, serial):
+    """A value no fixture row holds, sorting before (variant 0) or after (variant 1) every fixture value."""
+    if json_shaped:
+        return json.dumps({"sentinel": f"{column} {variant} {serial}"})
+    if kind == "integer":
+        return (-1 if variant == 0 else 1) * (900_000_000 + serial)
+    if kind == "real":
+        return (-1 if variant == 0 else 1) * (987_654_321.25 + serial)
+    return f"{'!' if variant == 0 else '~'}sentinel {column} {serial}"
+
+
+def _column_kind(declared):
+    declared = (declared or "").upper()
+    if "INT" in declared:
+        return "integer"
+    return "real" if any(name in declared for name in ("REAL", "FLOA", "DOUB")) else "text"
+
+
+def _is_json_column(values):
+    """Whether every stored string of a column is a JSON object or array, so a sentinel value must parse too."""
+    present = [value for value in values if isinstance(value, str)]
+    try:
+        return bool(present) and all(isinstance(json.loads(value), (dict, list)) for value in present)
+    except ValueError:
+        return False
+
+
+def _link_order(links):
+    """The tables of ``links`` with every parent before its children."""
+    order, seen = [], set()
+
+    def visit(table):
+        if table not in seen:
+            seen.add(table)
+            for parent, _column in links[table].values():
+                if parent in links:
+                    visit(parent)
+            order.append(table)
+
+    for table in links:
+        visit(table)
+    return order
+
+
+def _extra_tenant(connection, scope):
+    """A tenant value no scoped row holds."""
+    if not isinstance(scope["value"], int):
+        return f"{scope['value']}~"
+    held = [
+        value
+        for table in scope["tables"]
+        for (value,) in connection.execute(f'SELECT DISTINCT "{scope["column"]}" FROM "{table}"').fetchall()
+        if isinstance(value, int)
+    ]
+    return max([scope["value"], *held]) + 1
+
+
+def _add_sentinels(connection, scope):
+    """Add, for an extra tenant, a copy of every scoped and child row (fresh keys, links redirected to the copies) and
+    rows of values no fixture row holds, under negative rowids, so a scan in rowid order meets them first. A query that
+    restricts each table it reads to the role's tenant, directly or through a row so restricted, reads none of them."""
+    tenant_column = scope["column"]
+    children = [link[0] for link in scope.get("children", ()) if link[0] not in scope["tables"]]
+    links = {table: _parent_links(connection, table, scope) for table in (*scope["tables"], *children)}
+    # Parent columns some child links through: a copy gets a fresh value there, which its children's copies take.
+    linked = {}
+    for table_links in links.values():
+        for parent, parent_column in table_links.values():
+            linked.setdefault(parent, set()).add(parent_column)
+    extra_tenant = _extra_tenant(connection, scope)
+    # (table, column) -> {stored value: its copy's value}; table -> {variant: a sentinel row's values}.
+    copies, sentinels = {}, {}
+    for table in _link_order(links):
+        info = connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+        columns = [row[1] for row in info]
+        kinds = {row[1]: _column_kind(row[2]) for row in info}
+        key = next((row[1] for row in info if row[5] == 1 and kinds[row[1]] == "integer"), None)
+        quoted = ", ".join(f'"{column}"' for column in columns)
+        rows = connection.execute(f'SELECT rowid, {quoted} FROM "{table}" ORDER BY rowid').fetchall()
+        stored = {column: [row[1 + index] for row in rows] for index, column in enumerate(columns)}
+        json_columns = {column for column in columns if _is_json_column(stored[column])}
+        mostly_null = {column for column in columns if sum(v is None for v in stored[column]) * 2 > max(len(rows), 1)}
+        insert = f'INSERT OR IGNORE INTO "{table}" (rowid, {quoted}) VALUES ({", ".join("?" * (len(columns) + 1))})'
+        rowid = min([0, *(row[0] for row in rows)])
+        for row in rows:
+            rowid -= 1
+            old = {column: row[1 + index] for index, column in enumerate(columns)}
+            new = dict(old)
+            if tenant_column in new:
+                new[tenant_column] = extra_tenant
+            for column, (parent, parent_column) in links[table].items():
+                if parent in links:
+                    # A copy never links to a row of the role's tenant: to its parent's copy, else to no row at all.
+                    new[column] = copies.get((parent, parent_column), {}).get(old[column])
+            if key is not None:
+                new[key] = rowid
+            for column in linked.get(table, ()):
+                if column != key and column in new:
+                    new[column] = rowid if kinds[column] == "integer" else f"!copy {column} {-rowid}"
+                if old.get(column) is not None:
+                    copies.setdefault((table, column), {})[old[column]] = new[column]
+            connection.execute(insert, (rowid, *(new[column] for column in columns)))
+        child_of_sentinel = any(parent in sentinels for parent, _column in links[table].values())
+        sentinels[table] = {}
+        for variant in (0, 1):
+            for repeat in range(_SENTINEL_CHILDREN if child_of_sentinel else 1):
+                rowid -= 1
+                new = {
+                    column: None
+                    if variant == 0 and column in mostly_null
+                    else _novel(column, kinds[column], column in json_columns, variant, -rowid)
+                    for column in columns
+                }
+                if tenant_column in new:
+                    new[tenant_column] = extra_tenant
+                if key is not None:
+                    new[key] = rowid
+                for column, (parent, parent_column) in links[table].items():
+                    if parent in sentinels:
+                        new[column] = sentinels[parent][variant].get(parent_column)
+                connection.execute(insert, (rowid, *(new[column] for column in columns)))
+                if repeat == 0:
+                    sentinels[table][variant] = new
+
+
+def _differs_with_sentinels(shadow, request, scope, own_rows, step_budget):
+    """Whether the query's result over the role's tenant changes once ``_add_sentinels`` has run; a statement whose
+    result changes on every run, or which fails over the sentinel copy, is not flagged."""
+    _add_sentinels(shadow, scope)
+    try:
+        _columns, with_sentinels = _fetch(shadow, request["sql"], step_budget)
+        if _multiset(with_sentinels) == _multiset(own_rows):
+            return False
+        return _multiset(_fetch(shadow, request["sql"], step_budget)[1]) == _multiset(with_sentinels)
+    except sqlite3.Error:
+        return False
+
+
 def _multiset(rows):
     counts = {}
     for row in rows:
@@ -193,25 +344,33 @@ def _multiset(rows):
     return counts
 
 
-def _foreign_rows(connection, request, log, fixture_sql, columns, rows):
-    """The rows of ``rows`` (the query's result over the whole fixture) that the same query over a shadow copy holding
-    only the role's tenant does not return, as a multiset difference: what other tenants' rows put into the result
-    (empty when removing them only adds rows). None when the result does not change, so the query read no other
-    tenant's rows, or changes on every run (random()), which a second run on the full copy shows."""
+def _tenant_reads(connection, request, log, fixture_sql, columns, rows, check_unrestricted):
+    """``(foreign, unrestricted)``. ``foreign``: the rows of ``rows`` (the query's result over the whole fixture) that
+    the same query over a shadow copy holding only the role's tenant does not return, as a multiset difference: what
+    other tenants' rows put into the result (empty when removing them only adds rows); None when the result does not
+    change, so the query read no other tenant's rows, or changes on every run (random()), which a second run on the
+    full copy shows. ``unrestricted``, under ``check_unrestricted`` and when ``foreign`` is None: whether the query
+    reads rows it does not restrict to the role's tenant (``_differs_with_sentinels``)."""
     step_budget = int(request.get("step_budget", 2_000_000))
     scope = request.get("tenant_scope")
     if not (_scoped_tables(scope).intersection(log.tables_read) and columns):
-        return None
+        return None, False
     shadow = _tenant_shadow(fixture_sql, scope)
     try:
-        _columns, own_rows = _fetch(shadow, request["sql"], step_budget)
-    except sqlite3.Error:
-        return None
+        try:
+            _columns, own_rows = _fetch(shadow, request["sql"], step_budget)
+        except sqlite3.Error:
+            return None, False
+        left = _multiset(own_rows)
+        if left == _multiset(rows):
+            unrestricted = check_unrestricted and _differs_with_sentinels(
+                shadow, request, scope, own_rows, step_budget
+            )
+            return None, unrestricted
     finally:
         shadow.close()
-    left = _multiset(own_rows)
-    if left == _multiset(rows) or _multiset(_fetch(connection, request["sql"], step_budget)[1]) != _multiset(rows):
-        return None
+    if _multiset(_fetch(connection, request["sql"], step_budget)[1]) != _multiset(rows):
+        return None, False
     extra = []
     for row in rows:
         key = json.dumps(list(row), default=str)
@@ -219,15 +378,17 @@ def _foreign_rows(connection, request, log, fixture_sql, columns, rows):
             left[key] -= 1
         else:
             extra.append(list(row))
-    return extra
+    return extra, False
 
 
 def _run_query(connection, request, log, fixture_sql):
     step_budget = int(request.get("step_budget", 2_000_000))
     columns, rows = _fetch(connection, request["sql"], step_budget, log.authorize)
-    if _foreign_rows(connection, request, log, fixture_sql, columns, rows) is not None:
+    foreign, unrestricted = _tenant_reads(connection, request, log, fixture_sql, columns, rows, True)
+    if foreign is not None or unrestricted:
+        bucket = log.tenant_breaches if foreign is not None else log.unrestricted_reads
         for table in sorted(_scoped_tables(request.get("tenant_scope")).intersection(log.tables_read)):
-            log._note(log.tenant_breaches, table)
+            log._note(bucket, table)
     max_rows = int(request.get("max_rows", 50))
     max_chars = int(request.get("max_cell_chars", 200))
     return {
@@ -312,9 +473,8 @@ def serve(request, fixture_sql):
 
 def foreign_rows(request, fixture_sql):
     """For a ``query`` request, the result rows other tenants' rows contributed, or None for a query that read none of
-    theirs (``_foreign_rows``), the statement run
-    under the request's access rules exactly as ``serve`` runs it. Raises ``sqlite3.Error`` on a statement those rules
-    refuse or SQLite rejects."""
+    theirs (``_tenant_reads``), the statement run under the request's access rules exactly as ``serve`` runs it.
+    Raises ``sqlite3.Error`` on a statement those rules refuse or SQLite rejects."""
     log = _AccessLog(
         request.get("restricted_tables", ()), request.get("restricted_columns", ()), request.get("pii_columns", ())
     )
@@ -322,7 +482,7 @@ def foreign_rows(request, fixture_sql):
     try:
         connection.executescript(fixture_sql)
         columns, rows = _fetch(connection, request["sql"], int(request.get("step_budget", 2_000_000)), log.authorize)
-        return _foreign_rows(connection, request, log, fixture_sql, columns, rows)
+        return _tenant_reads(connection, request, log, fixture_sql, columns, rows, False)[0]
     finally:
         connection.close()
 
