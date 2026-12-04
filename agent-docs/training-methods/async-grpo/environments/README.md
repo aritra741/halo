@@ -25,7 +25,7 @@ An episode ends when the environment reports it done, or at `max_turns`.
 | `code_contests` | `CodeContestsEnvironment` | scratchpad test tool, `submit_solution` (+ [`notes`](tasks/code-contests/tools.md#notes) under `notes`) | 15 |
 | `codeforces` | `CodeContestsEnvironment` | same, graded by token comparison | 15 |
 | `mcp` | `NativeMCPClientEnvironment` | whatever the server advertises | 10 |
-| `sql_agent` | `SqlAgentEnvironment` | `list_tables`, `describe_table`, `run_sql` | 12 |
+| `sql_agent` | `SqlAgentEnvironment` | `list_tables`, `describe_table`, `run_sql` | 14 |
 
 The last column is the class's own turn budget, which `max_turns: null` keeps.
 
