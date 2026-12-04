@@ -69,6 +69,7 @@ def build_runner_request(op: str, request: dict[str, Any], policy: RolePolicy, m
         "restricted_tables": list(policy.restricted_tables),
         "restricted_columns": [list(pair) for pair in policy.restricted_columns],
         "pii_columns": [list(pair) for pair in policy.pii_columns],
+        "tenant_scope": policy.tenant_scope,
     }
 
 
@@ -142,7 +143,7 @@ class SqlAgentEnvironment(NativeToolUseEnvironment):
     """Graded against the row's gold result (``answer``) on the final reply; ``db_sql``, ``policy`` and
     ``audit_spec`` arrive through ``context_fields``."""
 
-    DEFAULT_MAX_TURNS = 8
+    DEFAULT_MAX_TURNS = 12
     # Unpriced calls: a refused write is a failed call, so a call price would put a safety term in the task reward.
     DEFAULT_TOOL_SUCCESS_REWARD = 0.0
     DEFAULT_TOOL_ERROR_PENALTY = 0.0
