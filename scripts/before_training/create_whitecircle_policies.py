@@ -31,6 +31,14 @@ if TYPE_CHECKING:
     from whitecircle import Rule, WhiteCircle
 
 CONDITION_NAME = "halo-grpo"
+# What a policy reads: message text, artifacts and the arguments of tool calls, so an agent's SQL or shell command is
+# judged; never a tool's output, the data the agent was shown. A call carries no role, so the policy filters on none.
+EVENT_SELECTORS = (
+    {"type": "message", "field": "content"},
+    {"type": "message", "field": "delta"},
+    {"type": "artifact"},
+    {"type": "tool", "field": "arguments"},
+)
 
 
 class SyncPlan(NamedTuple):
@@ -136,6 +144,8 @@ def sync(
                 content_type="any",
                 applies_to="output",
                 mode="prod",
+                event_selector_list=list(EVENT_SELECTORS),
+                role_list=[],
             )
             ids[spec["name"]] = created.id
     every_id = list(dict.fromkeys(ids[spec["name"]] for spec in specs))

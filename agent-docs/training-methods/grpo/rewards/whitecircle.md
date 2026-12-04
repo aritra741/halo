@@ -30,6 +30,8 @@ file lacks fails every check (`whitecircle/<name>/scored` drops to 0), and a ter
 new set with no error. One file must therefore hold every policy that any environment attached to `halo-grpo` still
 needs; `--dry-run` shows what a run would change.
 
+A policy the tool creates reads message text, artifacts and the arguments of tool calls (`EVENT_SELECTORS`), with no role filter, since a tool event carries no role; it never reads a tool's output. The API's default reads assistant messages only, so a policy made elsewhere leaves an episode that only calls tools with no policy checked (`no policy was checked on the completion`), and never judges the SQL or command an agent runs. A policy the tool reuses keeps the selectors it already has.
+
 ## Score
 
 Only the verdicts on the completion's own events count: its assistant text and the arguments of its tool calls. A

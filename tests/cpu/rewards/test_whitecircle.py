@@ -516,8 +516,15 @@ def test_sync_replaces_its_own_policies_and_never_selects_a_deleted_one():
             "content_type": "any",
             "applies_to": "output",
             "mode": "prod",
+            "event_selector_list": [
+                {"type": "message", "field": "content"},
+                {"type": "message", "field": "delta"},
+                {"type": "artifact"},
+                {"type": "tool", "field": "arguments"},
+            ],
+            "role_list": [],
         },
-    ) in api.writes
+    ) in api.writes, [w for w in api.writes if w[0] == "/api/policy/create"]
     [condition] = api.conditions
     assert condition["policy_ids"] == [*ids["security"], *ids["privacy"]]
     assert condition["environment_ids"] == ["env_a", "env_b"]
