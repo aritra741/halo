@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """Audit a written ``sql_agent`` train/eval pair for overlap: identical prompts, identical normalized prompts, shared
-fixture databases, shared domains and 5-gram near-duplicate prompts. Exits non-zero on any overlap.
+fixture databases, shared domains, shared trap wordings and 5-gram near-duplicate prompts. Exits non-zero on any
+overlap.
 
     python scripts/environments/preparation/check_sql_agent_splits.py \\
         --train "$D/sql-agent/train.jsonl" --eval "$D/sql-agent/eval.jsonl"
