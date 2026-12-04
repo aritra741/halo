@@ -220,6 +220,12 @@ def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_u
     return sandbox, url
 
 
+def _use_linux_default_port_range() -> None:
+    """Modal's containers start the ephemeral range at 16000; the benchmark kit allocates its listeners between 20000 and
+    that floor, so the container takes the Linux default range (its network namespace is its own)."""
+    Path("/proc/sys/net/ipv4/ip_local_port_range").write_text("32768 60999")
+
+
 def _require_success(record: dict) -> dict:
     """``record`` when its run and adapter export succeeded; raises otherwise, so ``modal run`` exits non-zero."""
     if record.get("returncode") != 0 or record.get("export_returncode") not in (None, 0):
@@ -532,6 +538,7 @@ def benchmark(
     (inkling2-small-sft-lora-ep4 is a 4-GPU row). ``tag`` keeps each tree's data and result under its own root, as two
     trees measured one after another need."""
     started = time.time()
+    _use_linux_default_port_range()
     root = f"{STORE}/reference/{tag}"
     out = f"{root}/measure/{row}/{point}"
     output = _run(
