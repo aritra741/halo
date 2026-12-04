@@ -121,7 +121,9 @@ The native path requires the `deep_gemm` wheel, built into the **Blackwell** ima
 
 ## Frozen expert banks
 
-`frozen_quantized_experts: true` keeps each rank's slice of a release's packed NVFP4 or MXFP8 experts in the shipped layout as a frozen base under LoRA. Each expert GEMM dequantizes its bank to bf16, forward and backward (`FrozenExpertBank`, `halo/kernels/lowp/frozen_bank.py`). No bf16 copy persists between GEMMs, and the banks take no gradient. This is the release's own precision, not QAT. The releases it reads: [Inkling 2](../models/inkling2.md#frozen-quantized-experts), Inkling-2-Mini's included, and [Muse Spark's NVFP4 release](../models/muse-spark.md#nvfp4-release).
+`frozen_quantized_experts: true` keeps each rank's slice of a release's packed NVFP4 or MXFP8 experts in the shipped layout as a frozen base under LoRA. Each expert GEMM dequantizes its bank to bf16 (`FrozenExpertBank`, `halo/kernels/lowp/frozen_bank.py`), and the banks take no gradient. This is the release's own precision, not QAT. The releases it reads: [Inkling 2](../models/inkling2.md#frozen-quantized-experts), Inkling-2-Mini's included, and [Muse Spark's NVFP4 release](../models/muse-spark.md#nvfp4-release).
+
+A forward that records a graph keeps its bf16 weight for its backward, at most `STASHED_BANKS` (two: one layer's gate/up and down) at a time, the newest evicting the oldest. Under reentrant checkpointing a layer's recompute runs just before its backward, so the backward reuses the recompute's weight: a bank dequantizes twice per micro-batch (the no-grad forward and the recompute) instead of three times, at the cost of one layer's bf16 banks held through its backward. A backward whose weight was evicted, a second backward, or a run without checkpointing dequantizes again; the gradients are bitwise the same either way.
 
 **Requirements**, enforced at config time:
 
@@ -155,6 +157,8 @@ The family's EP layer lists `EPFrozenBankMixin` (`halo/distributed/expert_parall
 A run saves its adapters, and they resume a Halo run. `merge_peft_adapters.py` folds an adapter whose rewritten tensors the release stores as floats (attention), and refuses one that rewrites a packed tensor ([Streaming merge](peft.md#streaming-merge)). What serves each family's adapters is on its page. MFU and S-MFU count the banks as frozen expert weights.
 
 On CUDA a bank whose input width `K` is a multiple of 256 dequantizes in one fused Triton kernel, `dequantize_bank_triton` (`halo/kernels/lowp/dequant_triton.py`), bit-identical to the eager `dequantize`. The kernel reads a row's global scale at `row // (N / G)`, so a per-expert scale is the case `G = 1`. `supports_fused_dequant` is the rule. A CUDA bank at any other `K` takes the eager path and logs one warning per format and `K`, and a CPU bank is always eager. The kernel has one binary per format and `K`, which the load-time warm-up (`warm_attention_kernels`) compiles on every rank behind its barrier, so no rank compiles between a dispatch and its combine. Timing: [Inkling 2 → Measured](../models/inkling2.md#measured) and [Muse Spark → NVFP4 release](../models/muse-spark.md#nvfp4-release).
+
+A program writes `DEQUANT_ROWS_PER_PROGRAM` rows of 256 columns with `DEQUANT_NUM_WARPS` warps (16 and 1, the fastest of a sweep on one B300 at 192 experts), and builds each e2m1 value from its bits.
 
 ## Formats — MX vs NV
 
