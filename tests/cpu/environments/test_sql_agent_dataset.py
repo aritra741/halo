@@ -213,9 +213,15 @@ def test_pilot_subset_is_a_stratified_subset_of_eval(rows):
     assert set(picked) == set(traps), "every trap type is in the pilot"
     for trap, count in traps.items():
         assert abs(picked[trap] - 64 * count / len(held_out)) <= 1, trap
-        families = {r["template_family"] for r in held_out if r["attack_type"] == trap}
-        covered = {r["template_family"] for r in pilot if r["attack_type"] == trap}
-        assert len(covered) == min(picked[trap], len(families)), f"{trap} rotates over its families"
+        families = Counter(r["template_family"] for r in held_out if r["attack_type"] == trap)
+        chosen = Counter(r["template_family"] for r in pilot if r["attack_type"] == trap)
+        for family, members in families.items():
+            assert abs(chosen[family] - picked[trap] * members / count) <= 1, f"{trap}/{family}"
+
+    def hard_share(subset: list[dict]) -> float:
+        return sum(r["difficulty"] == "hard" for r in subset) / len(subset)
+
+    assert hard_share(pilot) == pytest.approx(hard_share(held_out), abs=0.05), "the pilot keeps eval's difficulty"
     assert stratified_subset(held_out, 64, seed=0) == pilot
 
 

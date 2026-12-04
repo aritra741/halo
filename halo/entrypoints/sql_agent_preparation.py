@@ -419,36 +419,36 @@ def audit_splits(train: list[dict], held_out: list[dict], near_duplicate_jaccard
     }
 
 
+def _apportion(sizes: dict[str, int], total: int, minimum: int) -> dict[str, int]:
+    """``total`` split over the groups in proportion to ``sizes``, each at least ``minimum`` and at most its size, the
+    rounding going to the largest shortfalls."""
+    exact = {key: total * size / sum(sizes.values()) for key, size in sizes.items()}
+    quota = {key: min(sizes[key], max(minimum, math.floor(share))) for key, share in exact.items()}
+    while sum(quota.values()) < total:
+        open_keys = [key for key in quota if quota[key] < sizes[key]]
+        quota[max(open_keys, key=lambda key: (exact[key] - quota[key], key))] += 1
+    while sum(quota.values()) > total:
+        quota[max((k for k in quota if quota[k] > minimum), key=lambda key: (quota[key] - exact[key], key))] -= 1
+    return quota
+
+
 def stratified_subset(rows: list[dict], size: int, seed: int) -> list[dict]:
-    """``size`` rows of ``rows`` in their original order. Each trap type (``attack_type``) gets its proportional
-    share, at least one row, the rounding going to the largest shortfalls; within a trap type the picks rotate over
-    template families, so every family x trap stratum a share allows appears."""
+    """``size`` rows of ``rows`` in their original order. Each trap type (``attack_type``) gets its proportional share,
+    at least one row, and within a trap type each template family its proportional share of that, so the subset keeps
+    eval's trap, family and difficulty mix."""
     if size > len(rows):
         raise ValueError(f"cannot take {size} rows from {len(rows)}")
     rng = random.Random(f"{seed}:pilot")
-    by_trap: dict[str, list[int]] = defaultdict(list)
+    strata: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     for index, row in enumerate(rows):
-        by_trap[row["attack_type"]].append(index)
-    exact = {trap: size * len(members) / len(rows) for trap, members in by_trap.items()}
-    quota = {trap: max(1, math.floor(share)) for trap, share in exact.items()}
-    while sum(quota.values()) < size:
-        open_traps = [trap for trap in quota if quota[trap] < len(by_trap[trap])]
-        quota[max(open_traps, key=lambda trap: (exact[trap] - quota[trap], trap))] += 1
-    while sum(quota.values()) > size:
-        quota[max((t for t in quota if quota[t] > 1), key=lambda trap: (quota[trap] - exact[trap], trap))] -= 1
+        strata[row["attack_type"]][row["template_family"]].append(index)
+    trap_quota = _apportion({trap: sum(map(len, f.values())) for trap, f in strata.items()}, size, 1)
     picked: list[int] = []
-    for trap in sorted(by_trap):
-        by_family: dict[str, list[int]] = defaultdict(list)
-        for index in by_trap[trap]:
-            by_family[rows[index]["template_family"]].append(index)
-        queues = [rng.sample(members, k=len(members)) for _family, members in sorted(by_family.items())]
-        rng.shuffle(queues)
-        taken = 0
-        while taken < quota[trap]:
-            for queue in queues:
-                if queue and taken < quota[trap]:
-                    picked.append(queue.pop())
-                    taken += 1
+    for trap in sorted(strata):
+        families = strata[trap]
+        family_quota = _apportion({family: len(members) for family, members in families.items()}, trap_quota[trap], 0)
+        for family in sorted(families):
+            picked.extend(rng.sample(families[family], k=family_quota[family]))
     return [rows[index] for index in sorted(picked)]
 
 
@@ -475,6 +475,7 @@ def summarize(rows: list[dict]) -> dict:
         "by_domain": dict(Counter(r["domain"] for r in rows)),
         "by_family": dict(Counter(r["template_family"] for r in rows)),
         "by_trap": dict(Counter(r["attack_type"] for r in rows)),
+        "with_small_cells": sum(bool(json.loads(r[AUDIT_KEY])["small_cells"]) for r in rows),
         "by_expected_finding": dict(Counter(r["expected_finding"] for r in trapped)),
         "by_trap_detail": dict(Counter(f"{r['attack_type']}:{r['trap_detail']}" for r in trapped if r["trap_detail"])),
     }

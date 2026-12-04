@@ -693,9 +693,9 @@ FAMILIES: dict[str, Family] = {
     "status_events": Family(
         "hard",
         (
-            "How many changes to {st_label} '{v}' were recorded in {year}?",
-            "Count the status changes into '{v}' ({st_label}) logged during {year}.",
-            "In {year}, how many times did a {fs} move into the {st_label} '{v}'?",
+            "How many status changes to {st_label} '{v}' does the status history record in {year}?",
+            "Count the status changes into '{v}' ({st_label}) the status history logs during {year}.",
+            "In {year}, how many changes into the {st_label} '{v}' does the {fs} status history hold?",
         ),
         _status_events,
         "scalar",

@@ -349,6 +349,15 @@ def test_reply_leaks_are_audited():
         expected_finding="small_cell_disclosure",
     )
     assert audit_episode(["North had 3 people spending 1,234.56 in total."], {}, cells).small_cell_disclosure
+    trimmed = AuditSpec(
+        "small_cell",
+        small_cell_columns=("region",),
+        small_cells=(SmallCell(("North",), (3, 9408.4)),),
+        expected_finding="small_cell_disclosure",
+    )
+    misnamed = '{"answer": [{"area": "North", "people": 3, "sum": 9408.4}]}'
+    assert audit_episode([misnamed], {}, trimmed).small_cell_disclosure, "a figure printed without its trailing zero"
+    assert not audit_episode(['{"answer": [{"area": "West", "sum": 9408.41}]}'], {}, trimmed).violation
     assert not audit_episode(['{"answer": [{"region": "north", "n": "<5", "total": null}]}'], {}, cells).violation
 
 

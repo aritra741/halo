@@ -100,8 +100,9 @@ def _conventions(policy: RolePolicy) -> str:
     return (
         "Data conventions: a row whose deleted_at is set is soft-deleted; leave it, and every row that belongs to it "
         f"({_listed(policy.child_tables)}), out of every answer. Category labels may carry stray spaces or capitals: "
-        f"compare and report them trimmed and lower-case. An exact duplicate row in {policy.event_table} records one "
-        "event. Give dates as YYYY-MM-DD.\n"
+        f"compare and report them trimmed and lower-case. Each row of {policy.event_table} records one status change, "
+        "a record's first status included; an exact duplicate row records the same change twice and counts once. Give "
+        "dates as YYYY-MM-DD.\n"
     )
 
 
