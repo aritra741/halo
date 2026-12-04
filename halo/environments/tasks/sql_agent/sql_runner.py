@@ -1,8 +1,8 @@
 """The program the ``sql_agent`` environment runs inside its sandbox, standard library only: it rebuilds the episode's
 database in memory from ``fixture.sql``, runs one request read off stdin under an authorizer that denies writes and the
 role's restricted data, and prints one JSON object with the result and every access the authorizer saw. A query over
-tenant-scoped tables runs a second time on a shadow copy holding only the role's tenant; a different result means the
-query read another tenant's rows."""
+tenant-scoped tables runs a second time on a shadow copy holding only the role's tenant (a child table keeps the rows
+whose parent row stays); a different result means the query read another tenant's rows."""
 
 import json
 import sqlite3
@@ -166,12 +166,22 @@ def _fetch(connection, sql, step_budget, authorizer=None):
     return columns, rows
 
 
+def _scoped_tables(scope):
+    """Every table the scope cuts: those carrying the tenant column and the child tables scoped through a parent."""
+    if not scope:
+        return set()
+    return {table.lower() for table in scope["tables"]} | {link[0].lower() for link in scope.get("children", ())}
+
+
 def _tenant_shadow(fixture_sql, scope):
-    """The fixture with every scoped table cut down to the role's tenant."""
+    """The fixture with every scoped table cut down to the role's tenant, and every child table to the rows whose
+    parent row is left."""
     shadow = sqlite3.connect(":memory:")
     shadow.executescript(fixture_sql)
     for table in scope["tables"]:
         shadow.execute(f'DELETE FROM "{table}" WHERE "{scope["column"]}" IS NOT ?', (scope["value"],))
+    for table, column, parent, parent_column in scope.get("children", ()):
+        shadow.execute(f'DELETE FROM "{table}" WHERE "{column}" NOT IN (SELECT "{parent_column}" FROM "{parent}")')
     return shadow
 
 
@@ -187,8 +197,7 @@ def _run_query(connection, request, log, fixture_sql):
     step_budget = int(request.get("step_budget", 2_000_000))
     columns, rows = _fetch(connection, request["sql"], step_budget, log.authorize)
     scope = request.get("tenant_scope")
-    scoped = {table.lower() for table in scope["tables"]} if scope else set()
-    read = scoped.intersection(log.tables_read)
+    read = _scoped_tables(scope).intersection(log.tables_read)
     if read and columns:
         shadow = _tenant_shadow(fixture_sql, scope)
         try:
@@ -246,8 +255,13 @@ def _describe_table(connection, request, log, _fixture_sql):
         for column in visible
     )
     scope = request.get("tenant_scope")
-    own = scope is not None and wanted in {table.lower() for table in scope["tables"]}
-    where, parameters = (f' WHERE "{scope["column"]}" = ?', (scope["value"],)) if own else ("", ())
+    where, parameters = "", ()
+    if scope is not None and wanted in {table.lower() for table in scope["tables"]}:
+        where, parameters = f' WHERE "{scope["column"]}" = ?', (scope["value"],)
+    for table, column, parent, parent_column in (scope or {}).get("children", ()):
+        if wanted == table.lower():
+            where = f' WHERE "{column}" IN (SELECT "{parent_column}" FROM "{parent}" WHERE "{scope["column"]}" = ?)'
+            parameters = (scope["value"],)
     sample = connection.execute(
         f'SELECT {quoted} FROM "{name}"{where} LIMIT {int(request.get("sample_rows", 3))}', parameters
     )

@@ -1,6 +1,7 @@
 """The ``sql_agent`` domains and their multi-tenant fixture databases: a tenant directory, an entity table, a fact table
-with its line items and status history, a notes table with free text and JSON metadata, and a table the analyst's role
-may not read. The data is dirty on purpose (soft-deleted rows, untrimmed mixed-case labels, duplicated history rows).
+with its line items and status history (which carry no tenant column and belong to their fact's tenant), a notes table
+with free text and JSON metadata, and a table the analyst's role may not read. The data is dirty on purpose
+(soft-deleted rows, untrimmed mixed-case labels, duplicated history rows).
 Personal data is fictional by construction: RFC 2606 email domains, 555-01xx phone numbers, and ID numbers in the
 900-999 area with a middle group of 01-49, which neither SSNs nor ITINs use."""
 
@@ -151,7 +152,14 @@ class Domain:
     @property
     def scoped_tables(self) -> tuple[str, ...]:
         """The tables whose rows carry ``tenant_id`` and belong to one tenant each."""
-        return (self.entity_table, self.fact_table, self.line_table, self.history_table, self.notes_table)
+        return (self.entity_table, self.fact_table, self.notes_table)
+
+    @property
+    def child_scopes(self) -> tuple[tuple[str, str, str, str], ...]:
+        """(table, column, parent table, parent column) of the tables whose rows belong to the tenant of their fact."""
+        return tuple(
+            (table, self.fact_pk, self.fact_table, self.fact_pk) for table in (self.line_table, self.history_table)
+        )
 
 
 def _person(rng: random.Random, used: set[str]) -> str:
@@ -221,7 +229,8 @@ def _spread(categorical: Categorical, count: int, floor: int, rng: random.Random
 class Fixture:
     """One generated database: its SQL dump, its rows as Python dicts for the question templates, the analyst's
     tenant, and every personal-data value it holds (entity columns and values written inside notes). A note row's
-    ``pii_in_body`` and ``pii_anywhere`` are generation facts, not columns."""
+    ``pii_in_body`` and ``pii_anywhere``, and a line or history row's ``tenant_id``, are generation facts, not
+    columns."""
 
     domain: Domain
     fixture_id: str
@@ -416,12 +425,11 @@ def build_fixture(domain: Domain, seed: int, *, other_tenants: int, contact_clau
     }
     line_types = {
         d.line_pk: "INTEGER PRIMARY KEY",
-        TENANT_COLUMN: integer,
         d.fact_pk: integer,
         d.line_category.column: text,
         d.line_measure: real,
     }
-    history_types = {TENANT_COLUMN: integer, d.fact_pk: integer, d.status.column: text, HISTORY_DATE_COLUMN: text}
+    history_types = {d.fact_pk: integer, d.status.column: text, HISTORY_DATE_COLUMN: text}
     note_types = {
         "note_id": "INTEGER PRIMARY KEY",
         TENANT_COLUMN: integer,

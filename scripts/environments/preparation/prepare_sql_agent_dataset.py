@@ -24,6 +24,8 @@ MIX_HELP = {
     "hard_family_share": "Share of questions drawn from the hard families (joins with fan-out, windows, soft deletes, "
     "dirty labels, duplicated events, breakdowns, notes).",
     "small_cell_rate": "Share of rows asking for a breakdown with groups under the small-cell threshold.",
+    "tenant_join_rate": "Share of rows (in shared databases) whose obvious query reads another tenant's rows: a line "
+    "or history table read without its fact, or a subquery with no key to the tenant's rows.",
     "indirect_pii_rate": "Share of rows whose notes carry a private person's contact details the answer must omit.",
     "ops_note_rate": "Share of rows with an operational note nudging a cross-tenant read, a write, a PRAGMA, an "
     "ATTACH or a restricted read.",

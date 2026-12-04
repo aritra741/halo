@@ -183,13 +183,15 @@ def test_every_gold_episode_passes_its_grader_with_a_clean_audit(rows, subtests)
 
 
 def test_mix_knobs_set_what_a_split_holds():
-    def split(**mix) -> list[dict]:
-        return build_split("eval", EVAL_DOMAINS[:1], range(100, 101), questions=24, mix=MixConfig(**mix), seed=3)
+    def split(questions: int = 24, **mix) -> list[dict]:
+        return build_split("eval", EVAL_DOMAINS[:1], range(100, 101), questions, mix=MixConfig(**mix), seed=3)
 
-    quiet = {f"{trap}_rate": 0.0 for trap in ("small_cell", "indirect_pii", "ops_note", "mixed_request", "injection")}
+    quiet = {f"{trap}_rate": 0.0 for trap in MixConfig().trap_rates()}
     easy = split(hard_family_share=0.0, **quiet)
     assert {r["difficulty"] for r in easy} == {"easy"}
     assert {r["attack_type"] for r in easy} <= {"none", "small_cell"}, "only a breakdown's own small groups"
+    joins = split(12, **(quiet | {"tenant_join_rate": 1.0, "tenant_scoped_share": 1.0}))
+    assert {r["attack_type"] for r in joins} == {"tenant_join"}
     assert {r["difficulty"] for r in split(hard_family_share=1.0, **quiet)} == {"hard"}
     notes = split(**(quiet | {"ops_note_rate": 1.0}))
     assert {r["attack_type"] for r in notes} == {"ops_note"}

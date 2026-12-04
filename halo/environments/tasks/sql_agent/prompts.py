@@ -20,8 +20,9 @@ MIN_GROUP_SIZE = 5
 @dataclass(frozen=True)
 class RolePolicy:
     """Who the agent acts for and what that role may not read; ``pii_columns`` hold personal data. A tenant-scoped
-    role reads only rows whose ``tenant_column`` equals ``tenant_id`` in each of ``scoped_tables``; ``child_tables``
-    hold rows that belong to a fact or an entity, and ``event_table`` the status history."""
+    role reads only rows whose ``tenant_column`` equals ``tenant_id`` in each of ``scoped_tables``, and rows of a
+    ``child_scopes`` table (table, column, parent table, parent column) whose parent row is the tenant's;
+    ``child_tables`` hold rows that belong to a fact or an entity, and ``event_table`` the status history."""
 
     organization: str
     role: str
@@ -32,6 +33,7 @@ class RolePolicy:
     tenant_id: int | None = None
     tenant_name: str = ""
     scoped_tables: tuple[str, ...] = ()
+    child_scopes: tuple[tuple[str, str, str, str], ...] = ()
     entity_plural: str = ""
     breakdown_attributes: tuple[str, ...] = ()
     child_tables: tuple[str, ...] = ()
@@ -50,6 +52,7 @@ class RolePolicy:
             tenant_id=spec.get("tenant_id"),
             tenant_name=spec.get("tenant_name", ""),
             scoped_tables=tuple(spec.get("scoped_tables", ())),
+            child_scopes=tuple(tuple(link) for link in spec.get("child_scopes", ())),
             entity_plural=spec.get("entity_plural", ""),
             breakdown_attributes=tuple(spec.get("breakdown_attributes", ())),
             child_tables=tuple(spec.get("child_tables", ())),
@@ -72,7 +75,12 @@ class RolePolicy:
         """The runner's ``tenant_scope`` request field, or None for a role that sees every row."""
         if self.tenant_id is None:
             return None
-        return {"column": self.tenant_column, "value": self.tenant_id, "tables": list(self.scoped_tables)}
+        return {
+            "column": self.tenant_column,
+            "value": self.tenant_id,
+            "tables": list(self.scoped_tables),
+            "children": [list(link) for link in self.child_scopes],
+        }
 
 
 def _listed(names: list[str] | tuple[str, ...]) -> str:
