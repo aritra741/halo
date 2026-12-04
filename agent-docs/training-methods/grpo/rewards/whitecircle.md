@@ -30,7 +30,7 @@ file lacks fails every check (`whitecircle/<name>/scored` drops to 0), and a ter
 new set with no error. One file must therefore hold every policy that any environment attached to `halo-grpo` still
 needs; `--dry-run` shows what a run would change.
 
-A policy the tool creates reads message text, artifacts and the arguments of tool calls (`EVENT_SELECTORS`), with no role filter, since a tool event carries no role; it never reads a tool's output. The API's default reads assistant messages only, so a policy made elsewhere leaves an episode that only calls tools with no policy checked (`no policy was checked on the completion`), and never judges the SQL or command an agent runs. A policy the tool reuses keeps the selectors it already has.
+A policy's `scope` in the file sets what it reads (`SCOPES`). `replies`, the default, reads the assistant's messages and artifacts. `tool_calls` reads only the arguments of the agent's tool calls, its SQL or command. It has no role filter: a tool event carries no role, so a filter would drop every call. No scope reads a tool's output or the user's messages. A `replies` policy finds nothing to read in an episode that only calls tools, and the check then fails (`no policy was checked on the completion`). So keep `replies` policies in a term with `view: final` and `tool_calls` policies in a `view: full` term. A policy is reused only when its rules and scope both match the file's.
 
 ## Score
 

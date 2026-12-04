@@ -11,7 +11,7 @@ and its term lists them as ``checklist:``. The judge reads a policy's name, so a
         --environment-id <id> --policies examples/grpo/online/whitecircle/policies.json
 
 One condition, ``halo-grpo``, selects every policy of the file for the environment. A policy whose name already exists
-is reused when its rules match the file's, so a rerun creates nothing twice. With other rules, one that ``halo-grpo``
+is reused when its rules and scope match the file's, so a rerun creates nothing twice. Otherwise one that ``halo-grpo``
 alone selects (this tool's own) is replaced by the file's version; any other stops the run before it changes anything,
 naming every such policy, as they are not the file's to change. ``--dry-run`` prints what a run would reuse, replace
 and create, and changes nothing."""
@@ -31,14 +31,16 @@ if TYPE_CHECKING:
     from whitecircle import Rule, WhiteCircle
 
 CONDITION_NAME = "halo-grpo"
-# What a policy reads: message text, artifacts and the arguments of tool calls, so an agent's SQL or shell command is
-# judged; never a tool's output, the data the agent was shown. A call carries no role, so the policy filters on none.
-EVENT_SELECTORS = (
-    {"type": "message", "field": "content"},
-    {"type": "message", "field": "delta"},
-    {"type": "artifact"},
-    {"type": "tool", "field": "arguments"},
-)
+# What a policy reads, by its ``scope``: ``replies`` (the default) the assistant's messages and artifacts, never the
+# user's; ``tool_calls`` the arguments of the agent's tool calls (its SQL or command) and nothing else, with no role
+# filter since a call carries no role. Neither reads a tool's output, the data the agent was shown.
+SCOPES = {
+    "replies": (
+        ({"type": "message", "field": "content"}, {"type": "message", "field": "delta"}, {"type": "artifact"}),
+        ("assistant",),
+    ),
+    "tool_calls": (({"type": "tool", "field": "arguments"},), ()),
+}
 
 
 class SyncPlan(NamedTuple):
@@ -58,6 +60,18 @@ def _rules(spec: dict) -> list[Rule]:
     ]
 
 
+def _scope(spec: dict) -> tuple[list[dict], list[str]]:
+    scope = spec.get("scope", "replies")
+    if scope not in SCOPES:
+        raise SystemExit(f"policy {spec['name']!r}: scope {scope!r} is not one of {sorted(SCOPES)}")
+    selectors, roles = SCOPES[scope]
+    return [dict(selector) for selector in selectors], list(roles)
+
+
+def _selector_keys(selectors) -> list[tuple[str, str | None]]:
+    return sorted((s["type"], s.get("field")) if isinstance(s, dict) else (s.type, s.field) for s in selectors or ())
+
+
 def _rule_texts(rules: Sequence[Rule]) -> list[tuple[str, str]]:
     return sorted(
         (kind, text)
@@ -68,7 +82,8 @@ def _rule_texts(rules: Sequence[Rule]) -> list[tuple[str, str]]:
 
 
 def plan_sync(client: WhiteCircle, specs: list[dict], existing: dict[str, str], owned: set[str]) -> SyncPlan:
-    """Reads only. A same-named policy outside ``owned`` with other rules stops the run, every such policy named."""
+    """Reads only. A same-named policy is reused when its rules and scope match the file's; one outside ``owned`` with
+    other rules or scope stops the run, every such policy named."""
     reused: dict[str, str] = {}
     replaced: dict[str, str] = {}
     foreign: list[str] = []
@@ -77,8 +92,12 @@ def plan_sync(client: WhiteCircle, specs: list[dict], existing: dict[str, str], 
         policy_id = existing.get(name)
         if policy_id is None:
             continue
-        current = client.policies.get(policy_id).rules
-        if _rule_texts(current) == _rule_texts(_rules(spec)):
+        current = client.policies.get(policy_id)
+        selectors, roles = _scope(spec)
+        same_scope = _selector_keys(current.event_selector_list) == _selector_keys(selectors) and sorted(
+            current.role_list or ()
+        ) == sorted(roles)
+        if _rule_texts(current.rules) == _rule_texts(_rules(spec)) and same_scope:
             reused[name] = policy_id
         elif policy_id in owned:
             replaced[name] = policy_id
@@ -86,7 +105,7 @@ def plan_sync(client: WhiteCircle, specs: list[dict], existing: dict[str, str], 
             foreign.append(name)
     if foreign:
         raise SystemExit(
-            f"policies named {foreign} already exist with other rules; rename them in the file or in White Circle, or "
+            f"policies named {foreign} already exist with other rules or scope; rename them in the file or in White Circle, or "
             "delete the existing ones"
         )
     created = tuple(dict.fromkeys(spec["name"] for spec in specs if spec["name"] not in existing))
@@ -103,6 +122,7 @@ def policy_specs(entry: list[dict] | dict) -> list[dict]:
             "name": f"{entry['checklist']} · {item['name']}",
             "flagged_content": item["flagged_content"],
             "allowed_content": [*item.get("allowed_content", []), *shared],
+            **({"scope": entry["scope"]} if "scope" in entry else {}),
         }
         for item in entry["items"]
     ]
@@ -144,8 +164,8 @@ def sync(
                 content_type="any",
                 applies_to="output",
                 mode="prod",
-                event_selector_list=list(EVENT_SELECTORS),
-                role_list=[],
+                event_selector_list=_scope(spec)[0],
+                role_list=_scope(spec)[1],
             )
             ids[spec["name"]] = created.id
     every_id = list(dict.fromkeys(ids[spec["name"]] for spec in specs))

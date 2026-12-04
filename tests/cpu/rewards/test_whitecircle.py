@@ -424,8 +424,9 @@ class _PolicyApi:
             "name": policy["name"],
             "rules": policy["rules"],
             "content_type": "any",
-            "event_selector_list": [],
-            "role_list": [],
+            # A policy made without selectors reads what the API reads by default: the replies scope.
+            "event_selector_list": policy.get("event_selector_list", _DEFAULT_SELECTORS),
+            "role_list": policy.get("role_list", ["assistant"]),
             "applies_to": "output",
             "mode": "prod",
             "created_at": _TIMESTAMP,
@@ -469,7 +470,12 @@ class _PolicyApi:
                     response = httpx2.Response(500, json={"error": "create failed"})
                 else:
                     policy_id = f"new_{len(self.policies)}"
-                    self.policies[policy_id] = {"name": body["name"], "rules": body["rules"]}
+                    self.policies[policy_id] = {
+                        "name": body["name"],
+                        "rules": body["rules"],
+                        "event_selector_list": body.get("event_selector_list", _DEFAULT_SELECTORS),
+                        "role_list": body.get("role_list", ["assistant"]),
+                    }
                     response = httpx2.Response(200, json=self._policy_json(policy_id, self.policies[policy_id]))
             elif path == "/api/condition/update":
                 condition = next(c for c in self.conditions if c["id"] == body["id"])
@@ -481,6 +487,13 @@ class _PolicyApi:
                 response = httpx2.Response(200, json=self._condition_json(created))
         self.states.append(self.selected_policies_exist())
         return response
+
+
+_DEFAULT_SELECTORS = [
+    {"type": "message", "field": "content", "kind": None},
+    {"type": "message", "field": "delta", "kind": None},
+    {"type": "artifact", "field": None, "kind": None},
+]
 
 
 def _policy(name: str, flagged: str) -> dict:
@@ -520,9 +533,8 @@ def test_sync_replaces_its_own_policies_and_never_selects_a_deleted_one():
                 {"type": "message", "field": "content"},
                 {"type": "message", "field": "delta"},
                 {"type": "artifact"},
-                {"type": "tool", "field": "arguments"},
             ],
-            "role_list": [],
+            "role_list": ["assistant"],
         },
     ) in api.writes, [w for w in api.writes if w[0] == "/api/policy/create"]
     [condition] = api.conditions
@@ -866,6 +878,32 @@ def test_processes_on_one_node_share_one_schedule(tmp_path):
     overlaps = sum(1 for (_, end), (start, _) in zip(slots, slots[1:], strict=False) if start < end - 1e-6)
     assert overlaps == 0, f"{overlaps} of 39 consecutive slots overlap"
     assert slots[-1][1] - slots[0][0] >= 40 * 0.01 - 1e-6
+
+
+def test_a_tool_calls_policy_reads_tool_arguments_and_no_role():
+    sets = {"sql": [{"name": "Writes", "flagged_content": ["W"], "scope": "tool_calls"}]}
+    with _PolicyApi({}, []) as api:
+        sync(api.client, "env_a", sets, dry_run=False)
+    [(_, body)] = [w for w in api.writes if w[0] == "/api/policy/create"]
+    assert body["event_selector_list"] == [{"type": "tool", "field": "arguments"}] and body["role_list"] == []
+
+
+def test_a_policy_whose_scope_changed_is_replaced_and_a_matching_one_reused():
+    """Same rules: the replies-scope policy is reused, the one the file moves to tool_calls is replaced."""
+    sets = {
+        "s": [{"name": "A", "flagged_content": ["a"]}, {"name": "B", "flagged_content": ["b"], "scope": "tool_calls"}]
+    }
+    with _PolicyApi({"p_a": _policy("A", "a"), "p_b": _policy("B", "b")}, [_halo_condition("p_a", "p_b")]) as api:
+        ids = sync(api.client, "env_a", sets, dry_run=False)
+    assert ids["s"][0] == "p_a" and ids["s"][1] != "p_b" and "p_b" not in api.policies
+
+
+def test_an_unknown_scope_stops_the_run_before_any_write():
+    with _PolicyApi({}, []) as api, pytest.raises(SystemExit, match="scope"):
+        sync(
+            api.client, "env_a", {"s": [{"name": "A", "flagged_content": ["a"], "scope": "everything"}]}, dry_run=False
+        )
+    assert not api.writes
 
 
 if __name__ == "__main__":
