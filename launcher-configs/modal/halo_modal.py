@@ -301,11 +301,13 @@ def smoke() -> dict:
     memory=32768,
     timeout=6 * 3600,
 )
-def fetch_model(repo_id: str, revision: str = "") -> str:
-    """Download a Hub model into the Volume once, on a CPU container; returns its directory."""
+def fetch_model(repo_id: str, revision: str = "", into_cache: bool = False) -> str:
+    """Download a Hub model into the Volume once, on a CPU container; returns its directory. ``into_cache`` fills the
+    Volume's Hugging Face cache instead, where a reference benchmark row loads its pinned Hub revision."""
     target = Path(STORE) / "models" / repo_id.split("/")[-1]
-    argv = ["hf", "download", repo_id, "--local-dir", str(target)] + (["--revision", revision] if revision else [])
-    _run(argv)
+    argv = ["hf", "download", repo_id] + ([] if into_cache else ["--local-dir", str(target)])
+    argv += ["--revision", revision] if revision else []
+    target = Path(_run(argv).strip().splitlines()[-1]) if into_cache else target
     store.commit()
     return str(target)
 
