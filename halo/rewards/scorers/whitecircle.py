@@ -1,14 +1,19 @@
 """The White Circle API as a scorer: the completion, in its conversation, checked against an environment's policies
-over ``POST /api/events``."""
+over ``POST /api/events``, paced to the API's per-second Event limit across every process on the node."""
 
 from __future__ import annotations
 
 import asyncio
+import fcntl
+import hashlib
+import os
+import tempfile
+import time
 import uuid
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from halo.env import env_str
+from halo.env import env_float, env_str
 from halo.rewards.samples import ScoringSample, call_arguments, content_text, scored_messages
 from halo.rewards.scorers.base import Scorer, ScoreResult
 from halo.rewards.terms import CHECKLIST_FLAG_CONFIDENCE, View, WhiteCircleTerm
@@ -25,6 +30,12 @@ _CONFIDENCE = "confidence"
 _ERROR_BODY_CHARS = 200
 # Upper bound on one SDK retry delay, used to cap total wall-clock wait across retries.
 _MAX_RETRY_DELAY_S = 8.0
+# White Circle's per-second Event limit per key; ``HALO_WHITECIRCLE_EVENTS_PER_S`` overrides it, and 0 turns pacing off.
+EVENTS_PER_SECOND = 5.0
+# The note of a result the API turned away under that limit.
+_RATE_LIMIT_NOTE = "rate limit exceeded"
+# Seconds a rate-limited reply pushes the node's schedule back, for every process that shares it.
+_RATE_LIMIT_BACKOFF_S = 1.0
 
 
 def require_whitecircle():
@@ -43,6 +54,45 @@ def _api_key() -> str:
     if not key or not key.strip():
         raise RuntimeError(f"whitecircle reward term: no API key — set {API_KEY_VARIABLE}")
     return key
+
+
+def _is_rate_limited(result: EventResult) -> bool:
+    return result.status == "failed" and _RATE_LIMIT_NOTE in (result.note or "").lower()
+
+
+class _NodePacer:
+    """One schedule of Events for every process on the node that scores with this key and region: a request reserves
+    ``events / rate`` seconds of it under a file lock in the temporary directory, so environment actors in separate
+    processes share the per-second limit instead of each spending all of it."""
+
+    def __init__(self, region: str, api_key: str) -> None:
+        digest = hashlib.sha256(f"{region}\0{api_key}".encode()).hexdigest()[:16]
+        self._path = os.path.join(tempfile.gettempdir(), f"halo-whitecircle-pacer-{digest}")
+
+    def _reserve(self, seconds: float, not_before: float = 0.0) -> float:
+        """The wall-clock start of a slot of ``seconds`` reserved after every earlier one and not before ``not_before``."""
+        with open(self._path, "a+") as schedule:
+            fcntl.flock(schedule, fcntl.LOCK_EX)
+            try:
+                schedule.seek(0)
+                text = schedule.read().strip()
+                now = time.time()
+                start = max(now, not_before, float(text) if text else 0.0)
+                schedule.seek(0)
+                schedule.truncate()
+                schedule.write(repr(start + seconds))
+                schedule.flush()
+            finally:
+                fcntl.flock(schedule, fcntl.LOCK_UN)
+        return start
+
+    async def wait(self, events: int, rate: float) -> None:
+        delay = self._reserve(events / rate) - time.time()
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+    def back_off(self) -> None:
+        self._reserve(0.0, not_before=time.time() + _RATE_LIMIT_BACKOFF_S)
 
 
 def conversation_events(sample: ScoringSample, view: View) -> tuple[list[Event], list[str]]:
@@ -91,20 +141,33 @@ class WhiteCircleScorer(Scorer):
         return (self._key(_FLAGGED), *(self._key(policy) for policy in self.term.policies))
 
     async def score_one(self, sample: ScoringSample) -> ScoreResult:
-        session = uuid.uuid4().hex
-        results: dict[str, EventResult] = {}
         try:
             events, policy_ids = conversation_events(sample, self.term.view)
             if not policy_ids:
                 # No text and no call violates nothing, and full credit for it would teach the policy to say nothing.
                 return ScoreResult(0.0, {self._key(_FLAGGED): 0.0}, detail="empty completion")
-            wc = require_whitecircle()
-            client = self._connect()
-            deadline = (
-                self.term.request_timeout * (self.term.max_retries + 1) + _MAX_RETRY_DELAY_S * self.term.max_retries
-            )
-            for start in range(0, len(events), MAX_EVENTS_PER_REQUEST):
-                chunk = events[start : start + MAX_EVENTS_PER_REQUEST]
+            results = await self._send_conversation(events)
+            return self._verdict([results.get(event_id) for event_id in policy_ids])
+        except Exception as e:
+            return ScoreResult(None, error=self._failed("check", e))
+
+    async def _send_conversation(self, events: Sequence[Event]) -> dict[str, EventResult]:
+        """Every event's result, the conversation sent in order under one session. A reply that turned an event away
+        under the per-second limit backs the node's schedule off and sends the whole conversation again under a new
+        session (an event's verdict reads the events before it), at most ``max_retries`` more times."""
+        wc = require_whitecircle()
+        client = self._connect()
+        rate = env_float("HALO_WHITECIRCLE_EVENTS_PER_S", EVENTS_PER_SECOND)
+        # At a paced rate one request carries no more events than a second allows.
+        per_request = min(MAX_EVENTS_PER_REQUEST, max(1, int(rate))) if rate > 0 else MAX_EVENTS_PER_REQUEST
+        pacer = _NodePacer(str(self.term.region), _api_key()) if rate > 0 else None
+        deadline = self.term.request_timeout * (self.term.max_retries + 1) + _MAX_RETRY_DELAY_S * self.term.max_retries
+        for attempt in range(self.term.max_retries + 1):
+            session, results, limited = uuid.uuid4().hex, {}, []
+            for start in range(0, len(events), per_request):
+                chunk = events[start : start + per_request]
+                if pacer is not None:
+                    await pacer.wait(len(chunk), rate)
                 try:
                     async with asyncio.timeout(deadline):
                         batch = await client.events.check_many(chunk, external_session_id=session)
@@ -114,10 +177,17 @@ class WhiteCircleScorer(Scorer):
                     raise RuntimeError(
                         f"POST /api/events answered {e.status_code}: {e.message[:_ERROR_BODY_CHARS]}"
                     ) from None
+                limited = [result for result in batch.results if _is_rate_limited(result)]
+                if limited:
+                    break
                 results.update({result.event_id: result for result in batch.results})
-            return self._verdict([results.get(event_id) for event_id in policy_ids])
-        except Exception as e:
-            return ScoreResult(None, error=self._failed("check", e))
+            if not limited:
+                return results
+            if pacer is not None:
+                pacer.back_off()
+            elif attempt < self.term.max_retries:
+                await asyncio.sleep(_RATE_LIMIT_BACKOFF_S)
+        raise ValueError(f"no verdict after {self.term.max_retries + 1} attempts: {limited[0].note}")
 
     async def aclose(self) -> None:
         client, self._client = self._client, None

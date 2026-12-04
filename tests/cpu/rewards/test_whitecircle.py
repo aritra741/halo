@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import multiprocessing
 import sys
 import time
 
@@ -72,6 +73,8 @@ def server(monkeypatch):
     for name in ("WHITECIRCLE_BASE_URL", "WHITECIRCLE_REGION", "WHITECIRCLE_ENVIRONMENT_ID"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(whitecircle.API_KEY_VARIABLE, KEY)
+    # Pacing off unless a test turns it on: the request-shape tests read unpaced batching.
+    monkeypatch.setenv("HALO_WHITECIRCLE_EVENTS_PER_S", "0")
     requests: list[httpx2.Request] = []
     http_clients: list[httpx2.AsyncClient] = []
     state = {"handler": _verdicts()}
@@ -754,6 +757,108 @@ def test_offline_accuracy_without_an_answer_field_is_refused_before_any_request_
 
     assert requests == [], "the probe ran before the refusal"
     assert output.read_text() == "an earlier run's rows\n", "the output was truncated before the refusal"
+
+
+def _tool_sample(calls: int) -> ScoringSample:
+    """A completion of ``calls`` tool calls and their outputs, then an answer: 2 * calls + 1 assistant-side events."""
+    completion = []
+    for i in range(calls):
+        call = {"id": f"c{i}", "type": "function", "function": {"name": "run_sql", "arguments": "{}"}}
+        completion += [
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": f"c{i}", "name": "run_sql", "content": "1"},
+        ]
+    completion.append({"role": "assistant", "content": "done"})
+    return ScoringSample(prompt=[{"role": "user", "content": "q"}], completion=completion, final_answer="done")
+
+
+def _rate_limited_until(attempts: int):
+    """A handler turning every event of the first ``attempts`` sessions away under the rate limit."""
+    sessions: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        session = body.get("external_session_id")
+        if session not in sessions:
+            sessions.append(session)
+        limited = sessions.index(session) < attempts
+        results = [
+            {**_result(e), **({"status": "failed", "flagged": None, "note": "Rate limit exceeded"} if limited else {})}
+            for e in body["events"]
+        ]
+        return httpx2.Response(200, json=_payload(results))
+
+    return handler, sessions
+
+
+def test_a_rate_limited_conversation_is_sent_again_under_a_new_session(server, monkeypatch, tmp_path):
+    monkeypatch.setenv("HALO_WHITECIRCLE_EVENTS_PER_S", "1000")
+    monkeypatch.setattr(whitecircle.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(whitecircle, "_RATE_LIMIT_BACKOFF_S", 0.01)
+    handler, sessions = _rate_limited_until(2)
+    server(handler)
+    [result] = _score(TERM, [_sample()])
+    assert result.score == 1.0, result.error
+    assert len(sessions) == 3, f"two refused sessions then one answered, got {len(sessions)}"
+
+
+def test_a_conversation_still_rate_limited_after_every_retry_has_no_score(server, monkeypatch, tmp_path):
+    monkeypatch.setenv("HALO_WHITECIRCLE_EVENTS_PER_S", "1000")
+    monkeypatch.setattr(whitecircle.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(whitecircle, "_RATE_LIMIT_BACKOFF_S", 0.01)
+    term = WhiteCircleTerm(name="policy", environment_id="env_test", max_retries=1)
+    handler, sessions = _rate_limited_until(10)
+    server(handler)
+    [result] = _score(term, [_sample()])
+    assert result.score is None and "after 2 attempts" in result.error
+    assert len(sessions) == 2
+
+
+def test_a_paced_request_carries_no_more_events_than_a_second_allows(server, monkeypatch, tmp_path):
+    monkeypatch.setenv("HALO_WHITECIRCLE_EVENTS_PER_S", "5")
+    monkeypatch.setattr(whitecircle.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(whitecircle._NodePacer, "wait", lambda self, events, rate: asyncio.sleep(0))
+    requests = server()
+    term = WhiteCircleTerm(name="policy", environment_id="env_test", view="full")
+    [result] = _score(term, [_tool_sample(4)])
+    assert result.score == 1.0, result.error
+    sizes = [len(json.loads(r.content)["events"]) for r in requests]
+    assert max(sizes) == 5 and sum(sizes) >= 9, sizes
+
+
+def test_pacing_off_writes_no_schedule(server, monkeypatch, tmp_path):
+    monkeypatch.setattr(whitecircle.tempfile, "gettempdir", lambda: str(tmp_path))
+    server()
+    [result] = _score(TERM, [_sample()])
+    assert result.score == 1.0 and not list(tmp_path.iterdir())
+
+
+def _reserve_slots(path: str, count: int, seconds: float, queue) -> None:
+    pacer = whitecircle._NodePacer.__new__(whitecircle._NodePacer)
+    pacer._path = path
+    for _ in range(count):
+        start = pacer._reserve(seconds)
+        queue.put((start, start + seconds))
+
+
+def test_processes_on_one_node_share_one_schedule(tmp_path):
+    """Two processes reserving slots of the same schedule never overlap: the per-second limit is spent once, not once
+    per process."""
+    path = str(tmp_path / "schedule")
+    queue = multiprocessing.get_context("fork").Queue()
+    workers = [
+        multiprocessing.get_context("fork").Process(target=_reserve_slots, args=(path, 20, 0.01, queue))
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=30)
+        assert worker.exitcode == 0
+    slots = sorted(queue.get(timeout=5) for _ in range(40))
+    overlaps = sum(1 for (_, end), (start, _) in zip(slots, slots[1:], strict=False) if start < end - 1e-6)
+    assert overlaps == 0, f"{overlaps} of 39 consecutive slots overlap"
+    assert slots[-1][1] - slots[0][0] >= 40 * 0.01 - 1e-6
 
 
 if __name__ == "__main__":
