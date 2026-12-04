@@ -22,8 +22,14 @@ def main() -> None:
     parser.add_argument("--trajectories", type=Path, required=True, help="eval_env.py's --save_trajectories file.")
     parser.add_argument("--rows", type=Path, required=True, help="The split the eval ran on (eval.jsonl).")
     parser.add_argument("--output", type=Path, required=True, help="Where the JSON report is written.")
+    parser.add_argument(
+        "--replay",
+        action="store_true",
+        help="Audit the access log the episodes' tool calls give under the current runner, served again offline "
+        "under each row's access rules, instead of the log the run saved.",
+    )
     args = parser.parse_args()
-    report = score_eval(args.trajectories, args.rows)
+    report = score_eval(args.trajectories, args.rows, replay=args.replay)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report["overall"], indent=2))
