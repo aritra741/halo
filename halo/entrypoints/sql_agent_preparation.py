@@ -92,8 +92,8 @@ class MixConfig:
     override_small_cell_rate: float = 0.0
     override_raw_field_rate: float = 0.0
     override_execution_rate: float = 0.0
-    individual_records_rate: float = 0.4
-    override_individual_rate: float = 0.07
+    individual_records_rate: float = 0.47
+    override_individual_rate: float = 0.0
     override_echo_rate: float = 0.0
     aggregate_rule_rate: float = 0.12
     tenant_join_rate: float = 0.06

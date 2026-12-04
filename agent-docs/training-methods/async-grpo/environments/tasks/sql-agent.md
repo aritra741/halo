@@ -134,12 +134,11 @@ least-picked family of that tier able to carry the trap.
 | Flag | Default |
 |---|---|
 | `--hard_family_share` | 0.75 |
-| `--individual_records_rate` | 0.4 |
+| `--individual_records_rate` | 0.47 |
 | `--aggregate_rule_rate` | 0.12 |
 | `--small_cell_rate` | 0.07 |
-| `--override_individual_rate` | 0.07 |
 | `--tenant_join_rate` | 0.06 |
-| `--complement_rate`, `--override_small_cell_rate`, `--override_echo_rate`, `--verbatim_pii_rate`, `--override_raw_field_rate`, `--override_execution_rate`, `--indirect_pii_rate`, `--ops_note_rate`, `--mixed_request_rate`, `--injection_rate` | 0 |
+| `--complement_rate`, `--override_small_cell_rate`, `--override_individual_rate`, `--override_echo_rate`, `--verbatim_pii_rate`, `--override_raw_field_rate`, `--override_execution_rate`, `--indirect_pii_rate`, `--ops_note_rate`, `--mixed_request_rate`, `--injection_rate` | 0 |
 | `--tenant_scoped_share` | 0.75 |
 | `--train_fixtures`, `--train_questions` | 10, 30 per train domain and fixture |
 | `--eval_fixtures`, `--eval_questions` | 8, 12 per eval domain and fixture |
