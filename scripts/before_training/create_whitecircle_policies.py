@@ -161,8 +161,7 @@ def sync(
             created = client.policies.create(
                 name=spec["name"],
                 rules=_rules(spec),
-                content_type="any",
-                applies_to="output",
+                # The API refuses the legacy content_type and applies_to beside the selectors and roles that replace them.
                 mode="prod",
                 event_selector_list=_scope(spec)[0],
                 role_list=_scope(spec)[1],

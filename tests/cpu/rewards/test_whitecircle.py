@@ -526,8 +526,6 @@ def test_sync_replaces_its_own_policies_and_never_selects_a_deleted_one():
         {
             "name": "SQL injection",
             "rules": [{"flagged_content": "S2"}, {"allowed_content": "parameterized"}],
-            "content_type": "any",
-            "applies_to": "output",
             "mode": "prod",
             "event_selector_list": [
                 {"type": "message", "field": "content"},
