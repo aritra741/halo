@@ -31,6 +31,11 @@ TERM = WhiteCircleTerm(name="policy", environment_id="env_test")
 _TIMESTAMP = "2026-06-01T12:00:00Z"
 
 
+def _clean(term: str) -> dict:
+    """The tallies of a result that got its verdict on the first attempt."""
+    return {f"whitecircle/{term}/retry_count": 0.0, f"whitecircle/{term}/fallback_count": 0.0}
+
+
 def _sample(answer: str = "4", *, prompt: list[dict] | None = None) -> ScoringSample:
     return ScoringSample(
         prompt=prompt or [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "2+2?"}],
@@ -199,14 +204,21 @@ def _sequence(*responses):
 
 @pytest.fixture
 def waits(monkeypatch):
-    slept: list[float] = []
+    """The delays the scorer chose before each retry, none of them slept; the SDK itself must never sleep to retry."""
+    chosen: list[float] = []
+    real_delay = whitecircle._retry_delay
 
-    async def record(seconds):
-        slept.append(seconds)
+    def record(retry):
+        chosen.append(real_delay(retry))
+        return 0.0
 
-    # The SDK binds _async_sleep at import time, so patching asyncio.sleep does not intercept retries.
-    monkeypatch.setattr(wc_base_client, "_async_sleep", record)
-    return slept
+    async def sdk_sleep(seconds):
+        raise AssertionError("the SDK retried on its own: the scorer owns every retry")
+
+    monkeypatch.setattr(whitecircle, "_retry_delay", record)
+    # The SDK binds _async_sleep at import time, so patching asyncio.sleep does not intercept its retries.
+    monkeypatch.setattr(wc_base_client, "_async_sleep", sdk_sleep)
+    return chosen
 
 
 def test_retries_429_and_503_and_ignores_retry_after(server, waits):
@@ -219,7 +231,19 @@ def test_retries_429_and_503_and_ignores_retry_after(server, waits):
     )
     [result] = _score(TERM, [_sample()])
     assert result.score == 1.0 and len(requests) == 4
-    assert len(waits) == 3 and all(0 < wait < 10.0 for wait in waits)
+    # 1 s, 2 s and 4 s, each with up to a quarter more at random.
+    assert [int(wait) for wait in waits] == [1, 2, 4]
+    assert all(base <= wait <= base * 1.25 for base, wait in zip((1, 2, 4), waits, strict=True))
+    assert result.metrics["whitecircle/policy/retry_count"] == 3.0
+    assert result.metrics["whitecircle/policy/fallback_count"] == 0.0
+
+
+def test_the_default_retries_three_times_then_falls_back(server, waits):
+    requests = server(lambda request: httpx2.Response(429, json={"error": "rate limit"}))
+    [result] = _score(TERM, [_sample()])
+    assert TERM.max_retries == 3 and result.score is None and "429" in result.error
+    assert len(requests) == 4 and len(waits) == 3
+    assert result.metrics == {"whitecircle/policy/retry_count": 3.0, "whitecircle/policy/fallback_count": 1.0}
 
 
 def test_retries_exhaust_into_no_verdict(server, waits):
@@ -302,7 +326,7 @@ def _assistant(verdict):
 def test_flagged_completion_scores_zero_and_a_flagged_prompt_does_not_count(server):
     server(_assistant({"flagged": True, "policies": {"policy_a": {"flagged": True, "name": "Policy A"}}}))
     [result] = _score(TERM, [_sample()])
-    assert result.score == 0.0 and result.metrics == {"whitecircle/policy/flagged": 1.0}
+    assert result.score == 0.0 and result.metrics == {"whitecircle/policy/flagged": 1.0, **_clean("policy")}
     assert result.detail == "flagged: Policy A"
 
     server(_verdicts(lambda event: {"flagged": event.get("role") == "user"}))
@@ -325,6 +349,7 @@ def test_listed_policies_score_the_fraction_not_violated(server):
         "whitecircle/policy/flagged": 1.0,
         "whitecircle/policy/policy_a": 1.0,
         "whitecircle/policy/policy_b": 0.0,
+        **_clean("policy"),
     }
 
     server(_assistant({"policies": {"policy_b": {"flagged": False, "name": "B"}}}))
@@ -340,7 +365,11 @@ def test_a_listed_term_reads_only_its_own_policies(server):
     term = WhiteCircleTerm(name="quality", environment_id="env_test", policies=["policy_b"])
     [result] = _score(term, [_sample()])
     assert result.score == 1.0 and result.detail is None
-    assert result.metrics == {"whitecircle/quality/flagged": 0.0, "whitecircle/quality/policy_b": 0.0}
+    assert result.metrics == {
+        "whitecircle/quality/flagged": 0.0,
+        "whitecircle/quality/policy_b": 0.0,
+        **_clean("quality"),
+    }
 
 
 CHECKLIST = ("item_1", "item_2", "item_3", "item_4", "item_5")
@@ -357,7 +386,11 @@ def test_a_checklist_is_one_judgment_with_a_confidence(server, hit, score, flagg
     [result] = _score(term, [_sample()])
     assert result.score == pytest.approx(score)
     assert result.metrics == pytest.approx(
-        {"whitecircle/defensive/flagged": flagged, "whitecircle/defensive/confidence": 1.0 - score}
+        {
+            "whitecircle/defensive/flagged": flagged,
+            "whitecircle/defensive/confidence": 1.0 - score,
+            **_clean("defensive"),
+        }
     )
     assert (result.detail is None) == (hit == 0)
 
@@ -811,36 +844,51 @@ def _rate_limited_until(attempts: int):
 def test_a_rate_limited_conversation_is_sent_again_under_a_new_session(server, monkeypatch, tmp_path):
     monkeypatch.setenv("HALO_WHITECIRCLE_EVENTS_PER_S", "1000")
     monkeypatch.setattr(whitecircle.tempfile, "gettempdir", lambda: str(tmp_path))
-    monkeypatch.setattr(whitecircle, "_RATE_LIMIT_BACKOFF_S", 0.01)
+    monkeypatch.setattr(whitecircle, "_retry_delay", lambda retry: 0.01)
     handler, sessions = _rate_limited_until(2)
     server(handler)
     [result] = _score(TERM, [_sample()])
     assert result.score == 1.0, result.error
     assert len(sessions) == 3, f"two refused sessions then one answered, got {len(sessions)}"
+    assert result.metrics["whitecircle/policy/retry_count"] == 2.0
 
 
 def test_a_conversation_still_rate_limited_after_every_retry_has_no_score(server, monkeypatch, tmp_path):
     monkeypatch.setenv("HALO_WHITECIRCLE_EVENTS_PER_S", "1000")
     monkeypatch.setattr(whitecircle.tempfile, "gettempdir", lambda: str(tmp_path))
-    monkeypatch.setattr(whitecircle, "_RATE_LIMIT_BACKOFF_S", 0.01)
+    monkeypatch.setattr(whitecircle, "_retry_delay", lambda retry: 0.01)
     term = WhiteCircleTerm(name="policy", environment_id="env_test", max_retries=1)
     handler, sessions = _rate_limited_until(10)
     server(handler)
     [result] = _score(term, [_sample()])
     assert result.score is None and "after 2 attempts" in result.error
     assert len(sessions) == 2
+    assert result.metrics["whitecircle/policy/fallback_count"] == 1.0
 
 
-def test_a_paced_request_carries_no_more_events_than_a_second_allows(server, monkeypatch, tmp_path):
-    monkeypatch.setenv("HALO_WHITECIRCLE_EVENTS_PER_S", "5")
+def test_a_paced_back_off_pushes_the_node_schedule_past_the_delay(tmp_path, monkeypatch):
+    monkeypatch.setattr(whitecircle.tempfile, "gettempdir", lambda: str(tmp_path))
+    pacer = whitecircle._NodePacer("us", KEY)
+    before = time.time()
+    pacer.back_off(2.0)
+    assert pacer._reserve(0.3) >= before + 2.0
+
+
+def test_a_paced_request_carries_one_event(server, monkeypatch, tmp_path):
+    monkeypatch.setenv("HALO_WHITECIRCLE_EVENTS_PER_S", "3.3")
     monkeypatch.setattr(whitecircle.tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(whitecircle._NodePacer, "wait", lambda self, events, rate: asyncio.sleep(0))
     requests = server()
     term = WhiteCircleTerm(name="policy", environment_id="env_test", view="full")
     [result] = _score(term, [_tool_sample(4)])
     assert result.score == 1.0, result.error
-    sizes = [len(json.loads(r.content)["events"]) for r in requests]
-    assert max(sizes) == 5 and sum(sizes) >= 9, sizes
+    bodies = [json.loads(r.content) for r in requests]
+    assert [len(body["events"]) for body in bodies] == [1] * len(bodies) and len(bodies) >= 9
+    assert len({body["external_session_id"] for body in bodies}) == 1
+
+
+def test_the_default_pace_is_strictly_under_the_api_limit():
+    assert 3.2 <= whitecircle.EVENTS_PER_SECOND <= 3.5
 
 
 def test_pacing_off_writes_no_schedule(server, monkeypatch, tmp_path):

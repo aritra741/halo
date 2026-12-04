@@ -92,23 +92,30 @@ for a separate fault, so that one fault matches one item.
 | `region` | `us` | `us` (`https://us.whitecircle.com`) or `eu` (`https://eu.whitecircle.com`) |
 | `view` | `final` | `final` or `full` ([Request](#request)) |
 | `request_timeout` | `30` s | Per-phase HTTP timeout (`connect`, `read`, `write`, `pool`) of one attempt; the cap across retries is under [Failures](#failures) |
-| `max_retries` | `4` | Number of retries of one request ([Failures](#failures)) |
+| `max_retries` | `3` | Retries of one conversation ([Failures](#failures)) |
 | `max_concurrency` | `8` | Maximum completions with a request in progress, per scorer (one scorer per rank or Ray actor) |
 | `on_error` | `invalid` | Reward of a completion without a score ([Outages](README.md#outages)) |
 
 ## Failures
 
-The SDK retries `POST /api/events` up to `max_retries` times only when the request never left the host (connect,
-connect-timeout or pool errors), on HTTP `429` outside a monthly-quota rejection, and on HTTP `503`. HTTP `408`,
-`500`, `502`, `504`, read timeouts and mid-request transport errors are not retried because a check is billed once it
-reaches the server. Client errors such as `400`, `401` and `403` also fail immediately. Backoff is exponential (up to
-8 s, with a 1 s floor on `429`), and `Retry-After` is ignored.
+Halo, not the SDK, retries a conversation, at most `max_retries` times, so that its schedule and counts cover every
+retry. A retry follows a conversation the API turned away under its per-second limit (`status: failed`, note
+`rate limit exceeded`), HTTP `429` outside a monthly-quota rejection, HTTP `503`, or a request that never left the host
+(connect, connect-timeout or pool errors). It waits 1 s, then 2 s, then 4 s, each plus up to a quarter more at random,
+and sends the whole conversation again under a new session, since an event's verdict reads the events before it.
+HTTP `408`, `500`, `502`, `504`, read timeouts and mid-request transport errors are not retried because a check is
+billed once it reaches the server. Client errors such as `400`, `401` and `403` also fail immediately. `Retry-After`
+is ignored.
 
 Requests in flight reach `max_concurrency` × terms × scorers: one scorer per trainer rank on the online arm, one per
-Ray actor on the environment arm. Every scorer on a node paces its events to one schedule, `HALO_WHITECIRCLE_EVENTS_PER_S` events a second (4, under the API's limit of 5 per key, since pacing at the limit lets the server's one-second window count a request twice; `0` turns pacing off): a request reserves its events' share of the schedule under a file lock in the temporary directory, so environment actors in separate processes spend the limit once between them, and a paced request carries at most that many events. A reply that turns an event away under the limit (`status: failed`, note `rate limit exceeded`) pushes the schedule back 1 s and sends the whole conversation again under a new session, at most `max_retries` more times. At 4 events a second a step's scoring takes about its events ÷ 4 seconds. A completion keeps its slot while it
-waits between attempts, and Halo caps each `POST /api/events` call across all retries at
-`request_timeout × (max_retries + 1) + 8 × max_retries` s (`182` s at the defaults). On the environment arm that time
-counts against `episode_timeout` ([Settlement](README.md#settlement)).
+Ray actor on the environment arm. Every scorer on a node paces its events to one schedule, `HALO_WHITECIRCLE_EVENTS_PER_S`
+events a second (3.3, under the API's limit of 5 per key, whose one-second window turned events away at 4 a second
+under concurrency; `0` turns pacing off). A paced request carries one event and reserves `1 / rate` seconds of the
+schedule under a file lock in the temporary directory, a token bucket with a burst of one shared by environment actors
+in separate processes; a retry's wait pushes the schedule back for all of them. At 3.3 events a second a step's
+scoring takes about its events ÷ 3.3 seconds. A completion keeps its slot while it waits between attempts, and Halo
+caps each `POST /api/events` call at `request_timeout`. On the environment arm that time counts against
+`episode_timeout` ([Settlement](README.md#settlement)).
 
 A completion gets no score when:
 
@@ -130,6 +137,8 @@ policy to an assistant message, or a listed policy id that no condition assigns.
 | `whitecircle/<name>/flagged` | 1 when the completion counts as flagged ([Score](#score)), else 0 |
 | `whitecircle/<name>/<policy id>` | With `policies`: 1 when this policy's verdict on the completion is flagged, else 0 |
 | `whitecircle/<name>/confidence` | With `checklist`: the confidence ([Score](#score)) |
+| `whitecircle/<name>/retry_count` | Retries the completion's check took ([Failures](#failures)); the logged value is the batch mean |
+| `whitecircle/<name>/fallback_count` | 1 when the completion ended without a score, which `on_error` then prices, else 0 |
 
 In environmental GRPO, Halo saves the names of the policies with a flagged verdict in the trajectory (`reward_details`).
 

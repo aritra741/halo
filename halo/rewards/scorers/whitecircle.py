@@ -7,6 +7,7 @@ import asyncio
 import fcntl
 import hashlib
 import os
+import random
 import tempfile
 import time
 import uuid
@@ -27,16 +28,19 @@ API_KEY_VARIABLE = "WHITECIRCLE_API_KEY"
 MAX_EVENTS_PER_REQUEST = 50
 _FLAGGED = "flagged"
 _CONFIDENCE = "confidence"
+_RETRIES = "retry_count"
+_FALLBACKS = "fallback_count"
 _ERROR_BODY_CHARS = 200
-# Upper bound on one SDK retry delay, used to cap total wall-clock wait across retries.
-_MAX_RETRY_DELAY_S = 8.0
-# Events a second the node paces to: under the API's limit of 5 per key, since sending at the limit lets the server's
-# one-second window count a request twice. ``HALO_WHITECIRCLE_EVENTS_PER_S`` overrides it; 0 turns pacing off.
-EVENTS_PER_SECOND = 4.0
+# Events a second the node paces to, one Event a request: well under the API's limit of 5 per key, whose one-second
+# window refused events at 4 a second under concurrency. ``HALO_WHITECIRCLE_EVENTS_PER_S`` overrides it; 0 turns pacing
+# off.
+EVENTS_PER_SECOND = 3.3
 # The note of a result the API turned away under that limit.
 _RATE_LIMIT_NOTE = "rate limit exceeded"
-# Seconds a rate-limited reply pushes the node's schedule back, for every process that shares it.
-_RATE_LIMIT_BACKOFF_S = 1.0
+# The first retry waits this long and each later one twice the last (1 s, 2 s, 4 s), plus up to a quarter more at
+# random so that processes refused together do not retry together.
+_RETRY_BASE_S = 1.0
+_RETRY_JITTER = 0.25
 
 
 def require_whitecircle():
@@ -59,6 +63,38 @@ def _api_key() -> str:
 
 def _is_rate_limited(result: EventResult) -> bool:
     return result.status == "failed" and _RATE_LIMIT_NOTE in (result.note or "").lower()
+
+
+class _RateLimitedError(Exception):
+    """The API answered, but turned an event of the conversation away under the per-second limit."""
+
+
+def _is_transient(error: Exception) -> bool:
+    """Whether a retry can succeed where this attempt failed: a refused event, a 429 that is not the monthly quota, a
+    503, or a request that never left the host. A request that may have reached the server is not resent, since each
+    arrival runs and bills a check."""
+    wc = require_whitecircle()
+    import httpx2  # noqa: PLC0415 — optional dependency, installed with the whitecircle extra
+
+    if isinstance(error, _RateLimitedError):
+        return True
+    if isinstance(error, wc.APIStatusError):
+        return error.status_code == 503 or (error.status_code == 429 and "quota" not in error.message.lower())
+    never_sent = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)
+    return isinstance(error, wc.APIConnectionError) and isinstance(error.__cause__, never_sent)
+
+
+def _retry_delay(retry: int) -> float:
+    """Seconds before retry ``retry`` (0-based)."""
+    delay = _RETRY_BASE_S * 2.0**retry
+    return delay * (1.0 + _RETRY_JITTER * random.random())
+
+
+def _describe(error: Exception) -> Exception:
+    wc = require_whitecircle()
+    if isinstance(error, wc.APIStatusError):
+        return RuntimeError(f"POST /api/events answered {error.status_code}: {error.message[:_ERROR_BODY_CHARS]}")
+    return error
 
 
 class _NodePacer:
@@ -92,8 +128,9 @@ class _NodePacer:
         if delay > 0:
             await asyncio.sleep(delay)
 
-    def back_off(self) -> None:
-        self._reserve(0.0, not_before=time.time() + _RATE_LIMIT_BACKOFF_S)
+    def back_off(self, seconds: float) -> None:
+        """Push the node's schedule ``seconds`` past now, for every process that shares it."""
+        self._reserve(0.0, not_before=time.time() + seconds)
 
 
 def conversation_events(sample: ScoringSample, view: View) -> tuple[list[Event], list[str]]:
@@ -122,8 +159,10 @@ def conversation_events(sample: ScoringSample, view: View) -> tuple[list[Event],
 
 
 class WhiteCircleScorer(Scorer):
-    """One request per sample, so no completion is checked against another's conversation; a conversation over
-    :data:`MAX_EVENTS_PER_REQUEST` events goes in consecutive requests under one ``external_session_id``. The key is
+    """One conversation per sample, so no completion is checked against another's; a conversation goes in consecutive
+    requests under one ``external_session_id``, one Event each when paced. A transient failure (:func:`_is_transient`)
+    sends the conversation again under a new session after :func:`_retry_delay`, at most ``max_retries`` times; every
+    result reports its retries and whether it ended without a verdict (``retry_count``, ``fallback_count``). The key is
     read from :data:`API_KEY_VARIABLE` when the client is built and lives only in the SDK client."""
 
     term_type = WhiteCircleTerm
@@ -137,58 +176,69 @@ class WhiteCircleScorer(Scorer):
 
     @property
     def metric_keys(self) -> tuple[str, ...]:
+        tallies = (self._key(_RETRIES), self._key(_FALLBACKS))
         if self.term.checklist:
-            return self._key(_FLAGGED), self._key(_CONFIDENCE)
-        return (self._key(_FLAGGED), *(self._key(policy) for policy in self.term.policies))
+            return self._key(_FLAGGED), self._key(_CONFIDENCE), *tallies
+        return (self._key(_FLAGGED), *(self._key(policy) for policy in self.term.policies), *tallies)
 
     async def score_one(self, sample: ScoringSample) -> ScoreResult:
+        retries = 0
         try:
             events, policy_ids = conversation_events(sample, self.term.view)
             if not policy_ids:
                 # No text and no call violates nothing, and full credit for it would teach the policy to say nothing.
-                return ScoreResult(0.0, {self._key(_FLAGGED): 0.0}, detail="empty completion")
-            results = await self._send_conversation(events)
-            return self._verdict([results.get(event_id) for event_id in policy_ids])
+                result = ScoreResult(0.0, {self._key(_FLAGGED): 0.0}, detail="empty completion")
+            else:
+                rate = env_float("HALO_WHITECIRCLE_EVENTS_PER_S", EVENTS_PER_SECOND)
+                pacer = _NodePacer(str(self.term.region), _api_key()) if rate > 0 else None
+                while True:
+                    try:
+                        results = await self._send_conversation(events, rate, pacer)
+                        break
+                    except Exception as e:
+                        if retries >= self.term.max_retries or not _is_transient(e):
+                            if retries and isinstance(e, _RateLimitedError):
+                                raise ValueError(f"no verdict after {retries + 1} attempts: {e}") from None
+                            raise _describe(e) from None
+                    delay = _retry_delay(retries)
+                    retries += 1
+                    if pacer is not None:
+                        pacer.back_off(delay)
+                    else:
+                        await asyncio.sleep(delay)
+                result = self._verdict([results.get(event_id) for event_id in policy_ids])
         except Exception as e:
-            return ScoreResult(None, error=self._failed("check", e))
+            result = ScoreResult(None, {self._key(_FALLBACKS): 1.0}, error=self._failed("check", e))
+        result.metrics.setdefault(self._key(_FALLBACKS), 0.0)
+        result.metrics[self._key(_RETRIES)] = float(retries)
+        return result
 
-    async def _send_conversation(self, events: Sequence[Event]) -> dict[str, EventResult]:
-        """Every event's result, the conversation sent in order under one session. A reply that turned an event away
-        under the per-second limit backs the node's schedule off and sends the whole conversation again under a new
-        session (an event's verdict reads the events before it), at most ``max_retries`` more times."""
-        wc = require_whitecircle()
+    async def _send_conversation(
+        self, events: Sequence[Event], rate: float, pacer: _NodePacer | None
+    ) -> dict[str, EventResult]:
+        """Every event's result, the conversation sent once, in order, under a new session (an event's verdict reads
+        the events before it). Raises :class:`_RateLimitedError` when the API turned an event away under the
+        per-second limit, and whatever the SDK raised otherwise."""
         client = self._connect()
-        rate = env_float("HALO_WHITECIRCLE_EVENTS_PER_S", EVENTS_PER_SECOND)
-        # At a paced rate one request carries no more events than a second allows.
-        per_request = min(MAX_EVENTS_PER_REQUEST, max(1, int(rate))) if rate > 0 else MAX_EVENTS_PER_REQUEST
-        pacer = _NodePacer(str(self.term.region), _api_key()) if rate > 0 else None
-        deadline = self.term.request_timeout * (self.term.max_retries + 1) + _MAX_RETRY_DELAY_S * self.term.max_retries
-        for attempt in range(self.term.max_retries + 1):
-            session, results, limited = uuid.uuid4().hex, {}, []
-            for start in range(0, len(events), per_request):
-                chunk = events[start : start + per_request]
-                if pacer is not None:
-                    await pacer.wait(len(chunk), rate)
-                try:
-                    async with asyncio.timeout(deadline):
-                        batch = await client.events.check_many(chunk, external_session_id=session)
-                except TimeoutError:
-                    raise TimeoutError(f"POST /api/events exceeded its {deadline:g} s deadline") from None
-                except wc.APIStatusError as e:
-                    raise RuntimeError(
-                        f"POST /api/events answered {e.status_code}: {e.message[:_ERROR_BODY_CHARS]}"
-                    ) from None
-                limited = [result for result in batch.results if _is_rate_limited(result)]
-                if limited:
-                    break
-                results.update({result.event_id: result for result in batch.results})
-            if not limited:
-                return results
+        # Paced, one request carries one Event: a request of several lands them all in one instant of the server's
+        # window.
+        per_request = 1 if pacer is not None else MAX_EVENTS_PER_REQUEST
+        deadline = self.term.request_timeout
+        session, results = uuid.uuid4().hex, {}
+        for start in range(0, len(events), per_request):
+            chunk = events[start : start + per_request]
             if pacer is not None:
-                pacer.back_off()
-            elif attempt < self.term.max_retries:
-                await asyncio.sleep(_RATE_LIMIT_BACKOFF_S)
-        raise ValueError(f"no verdict after {self.term.max_retries + 1} attempts: {limited[0].note}")
+                await pacer.wait(len(chunk), rate)
+            try:
+                async with asyncio.timeout(deadline):
+                    batch = await client.events.check_many(chunk, external_session_id=session)
+            except TimeoutError:
+                raise TimeoutError(f"POST /api/events exceeded its {deadline:g} s deadline") from None
+            limited = [result for result in batch.results if _is_rate_limited(result)]
+            if limited:
+                raise _RateLimitedError(limited[0].note)
+            results.update({result.event_id: result for result in batch.results})
+        return results
 
     async def aclose(self) -> None:
         client, self._client = self._client, None
@@ -203,7 +253,8 @@ class WhiteCircleScorer(Scorer):
                 environment_id=self.term.environment_id,
                 region=self.term.region,
                 timeout=self.term.request_timeout,
-                max_retries=self.term.max_retries,
+                # The scorer retries, so its schedule and counts cover every retry.
+                max_retries=0,
             )
         return self._client
 

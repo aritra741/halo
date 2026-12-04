@@ -437,8 +437,8 @@ class WhiteCircleTerm(ScoredTerm):
     ``policies`` listed (policy ids) it is the fraction of them the completion did not violate. A ``checklist`` (the
     policy ids of its items) is one judgment instead: its confidence is the fraction of items hit, its score 1 minus
     that, and the completion counts as flagged at a confidence of :data:`CHECKLIST_FLAG_CONFIDENCE` or more. A term
-    lists ``policies`` or a ``checklist``, not both. ``max_retries`` bounds the retries of a rate-limited (429),
-    unavailable (503) or never-sent request."""
+    lists ``policies`` or a ``checklist``, not both. ``max_retries`` bounds the retries of a conversation the
+    API turned away under its per-second limit, answered 429 (not the monthly quota) or 503, or never received."""
 
     source: ClassVar[str] = "whitecircle"
     views: ClassVar[tuple[View, ...]] = (View.FINAL, View.FULL)
@@ -448,7 +448,7 @@ class WhiteCircleTerm(ScoredTerm):
     policies: tuple[str, ...] = ()
     checklist: tuple[str, ...] = ()
     region: WhiteCircleRegion = WhiteCircleRegion.US
-    max_retries: int = 4
+    max_retries: int = 3
     request_timeout: float = 30.0
     max_concurrency: int = 8
 
