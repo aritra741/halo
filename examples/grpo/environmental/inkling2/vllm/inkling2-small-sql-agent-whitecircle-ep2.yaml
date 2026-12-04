@@ -34,7 +34,7 @@ lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v
 
 # --- Environment ---
 environment_type: sql_agent
-max_turns: 16
+max_turns: 12
 environment_kwargs:
   sandbox_backend: modal  # gVisor, network off; bubblewrap cannot make namespaces on Modal
   policy_prompt: compact

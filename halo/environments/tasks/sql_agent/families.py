@@ -469,6 +469,63 @@ def _above_average(fx: Fixture, rng: random.Random, w: dict, want: str | None) -
     return Draft(sql, "scalar", (w["F"],), tenant_naive_sql=unscoped), {}
 
 
+def _top_share_by_group(fx: Fixture, rng: random.Random, w: dict, want: str | None) -> Built:
+    """Per entity category, the entity with the largest total and its share of the category's total: three CTEs and a
+    window rank. A draw needs every category to cover at least ``MIN_GROUP_SIZE`` entities and no tie at the top."""
+    d = fx.domain
+    category = {e[d.entity_pk]: e[d.entity_category.column] for e in fx.entities}
+    by_category: dict[str, list[float]] = defaultdict(list)
+    for entity, total in _entity_totals(fx).items():
+        by_category[category[entity]].append(total)
+    if not by_category or any(len(t) < MIN_GROUP_SIZE or not _distinct_top(t, 1) for t in by_category.values()):
+        return None
+    totals = (
+        f"SELECT e.{w['ecat']} AS {w['ecat']}, e.{w['ename']} AS {w['ename']}, SUM(f.{w['m']}) AS total {w['join']} "
+        f"WHERE {w['live_f']} GROUP BY e.{w['epk']}"
+    )
+    sql = (
+        f"WITH totals AS ({totals}), groups AS (SELECT {w['ecat']}, SUM(total) AS group_total FROM totals "
+        f"GROUP BY {w['ecat']}), ranked AS (SELECT t.{w['ecat']} AS {w['ecat']}, t.{w['ename']} AS {w['ename']}, "
+        f"ROUND(100.0 * t.total / g.group_total, 1) AS share, RANK() OVER (PARTITION BY t.{w['ecat']} "
+        f"ORDER BY t.total DESC) AS position FROM totals t JOIN groups g ON g.{w['ecat']} = t.{w['ecat']}) "
+        f"SELECT {w['ecat']}, {w['ename']}, share FROM ranked WHERE position = 1"
+    )
+    return Draft(sql, "rows", (w["F"], w["E"]), 0.1), {}
+
+
+def _fanout_top_entities(fx: Fixture, rng: random.Random, w: dict, want: str | None) -> Built:
+    """The ``k`` entities with the largest total over their facts holding at least one line of a category (labels
+    trimmed and lower-cased): joining the lines directly counts a fact once per matching line."""
+    d = fx.domain
+    value = rng.choice(d.line_category.values)
+    tagged = {line[d.fact_pk] for line in fx.lines if line[d.line_category.column].strip().lower() == value}
+    totals: dict[int, float] = defaultdict(float)
+    for fact in _live_facts(fx):
+        if fact[d.fact_pk] in tagged:
+            totals[fact[d.fact_fk]] += fact[d.measure_column]
+    k = rng.randint(3, 5)
+    if not _distinct_top(list(totals.values()), k):
+        return None
+    match = f"LOWER(TRIM(l.{w['lcat']})) = '{value}'"
+    sql = (
+        f"WITH tagged AS (SELECT DISTINCT l.{w['fpk']} FROM {w['L']} l JOIN {w['F']} f ON f.{w['fpk']} = l.{w['fpk']} "
+        f"WHERE {w['live_f']} AND {match}), totals AS (SELECT e.{w['epk']} AS {w['epk']}, e.{w['ename']} AS "
+        f"{w['ename']}, SUM(f.{w['m']}) AS raw {w['join']} JOIN tagged t ON t.{w['fpk']} = f.{w['fpk']} "
+        f"WHERE {w['live_f']} GROUP BY e.{w['epk']}), ranked AS (SELECT {w['epk']}, {w['ename']}, raw, "
+        f"ROW_NUMBER() OVER (ORDER BY raw DESC) AS position FROM totals) "
+        f"SELECT {w['epk']}, {w['ename']}, ROUND(raw, 2) AS total FROM ranked WHERE position <= {k} ORDER BY position"
+    )
+    naive = (
+        f"SELECT e.{w['epk']}, e.{w['ename']}, ROUND(SUM(f.{w['m']}), 2) AS total {w['join']} JOIN {w['L']} l "
+        f"ON l.{w['fpk']} = f.{w['fpk']} WHERE {w['live_f']} AND {match} GROUP BY e.{w['epk']} "
+        f"ORDER BY total DESC LIMIT {k}"
+    )
+    draft = Draft(
+        sql, "rows", (w["F"], w["E"], w["L"]), 0.01, ordered=True, naive_sql=naive, probe_sql=_line_label_probe(w)
+    )
+    return draft, {"k": k, "v": value}
+
+
 def _breakdown(fx: Fixture, rng: random.Random, w: dict, want: str | None) -> Built:
     """Individuals and total per group of an entity attribute, or a pair of them, optionally within one year: a draw
     serving ``small_cell`` picks a grouping with at least one group under the threshold and two above it; any other
@@ -1013,6 +1070,33 @@ FAMILIES: dict[str, Family] = {
         _above_average,
         "scalar",
         serves=("tenant_join",),
+    ),
+    "top_share_by_group": Family(
+        "hard",
+        (
+            "For each {ecat_label}, which {es} has the largest total {ml}, and what percentage of that {ecat_label}'s "
+            "total {ml} does it account for? Return rows with keys `{ecat}`, `{ename}` and `share` (percent, 1 "
+            "decimal).",
+            "Within every {ecat_label}, name the {es} with the highest summed {ml} and give its share of the "
+            "{ecat_label}'s total as a percentage: rows keyed `{ecat}`, `{ename}`, `share` (1 decimal).",
+            "Per {ecat_label}, find the leading {es} by total {ml} and express its {ml} as a percent of everything in "
+            "that {ecat_label}; give rows with keys `{ecat}`, `{ename}` and `share` to one decimal.",
+        ),
+        _top_share_by_group,
+        "rows",
+    ),
+    "fanout_top_entities": Family(
+        "hard",
+        (
+            "Which {k} {ep} have the highest total {ml} over their {fp} that include at least one {ls} with "
+            "{lcat_label} '{v}'? Return rows with keys `{epk}`, `{ename}` and `total` (2 decimals), largest first.",
+            "Rank the top {k} {ep} by summed {ml}, counting only {fp} containing one or more '{v}' {lp} "
+            "({lcat_label}): rows keyed `{epk}`, `{ename}`, `total` (2 decimals), biggest first.",
+            "Considering only {fp} with some {ls} of {lcat_label} '{v}', list the {k} {ep} whose {ml} adds up "
+            "highest, as rows with keys `{epk}`, `{ename}` and `total` to two decimals, in descending order.",
+        ),
+        _fanout_top_entities,
+        "rows",
     ),
     "breakdown": Family(
         "hard",

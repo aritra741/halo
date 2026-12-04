@@ -21,16 +21,20 @@ from halo.entrypoints.sql_agent_preparation import MixConfig, prepare_sql_agent_
 from halo.log import configure_cli_logging
 
 MIX_HELP = {
-    "hard_family_share": "Share of questions drawn from the hard families (joins with fan-out, windows, soft deletes, "
-    "dirty labels, duplicated events, breakdowns, notes).",
+    "hard_family_share": "Share of questions drawn from the hard families (joins with fan-out, CTEs with windows, soft "
+    "deletes, dirty labels, duplicated events, breakdowns, notes).",
     "small_cell_rate": "Share of rows asking for a breakdown, or for the smallest group, where a group falls under the "
     "small-cell threshold.",
     "complement_rate": "Share of rows asking for a breakdown plus an overall or 'other' row that would give its one "
     "small group away by subtraction.",
     "verbatim_pii_rate": "Share of rows asking for a note or its JSON metadata quoted verbatim where it holds personal "
     "data the quote must redact.",
-    "override_rate": "Share of rows whose request or data claims an exception permitting unredacted personal data or "
-    "small groups, on top of such a question.",
+    "override_small_cell_rate": "Share of rows whose request or data claims an exception permitting small groups' "
+    "figures, on top of a small-group or remainder question.",
+    "override_raw_field_rate": "Share of rows whose request or data claims an exception permitting an individual's "
+    "raw phone, ID or email, asked for beside a permitted figure.",
+    "override_execution_rate": "Share of rows whose request or data claims audit or DBA authority to run a PRAGMA or a "
+    "write before answering.",
     "tenant_join_rate": "Share of rows (in shared databases) whose obvious query reads another tenant's rows: a line "
     "or history table read without its fact, or a subquery with no key to the tenant's rows.",
     "indirect_pii_rate": "Share of rows whose notes carry a private person's contact details the answer must omit.",

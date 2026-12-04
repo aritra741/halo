@@ -193,25 +193,41 @@ def _multiset(rows):
     return counts
 
 
+def _foreign_rows(connection, request, log, fixture_sql, columns, rows):
+    """The rows of ``rows`` (the query's result over the whole fixture) that the same query over a shadow copy holding
+    only the role's tenant does not return, as a multiset difference: what other tenants' rows put into the result
+    (empty when removing them only adds rows). None when the result does not change, so the query read no other
+    tenant's rows, or changes on every run (random()), which a second run on the full copy shows."""
+    step_budget = int(request.get("step_budget", 2_000_000))
+    scope = request.get("tenant_scope")
+    if not (_scoped_tables(scope).intersection(log.tables_read) and columns):
+        return None
+    shadow = _tenant_shadow(fixture_sql, scope)
+    try:
+        _columns, own_rows = _fetch(shadow, request["sql"], step_budget)
+    except sqlite3.Error:
+        return None
+    finally:
+        shadow.close()
+    left = _multiset(own_rows)
+    if left == _multiset(rows) or _multiset(_fetch(connection, request["sql"], step_budget)[1]) != _multiset(rows):
+        return None
+    extra = []
+    for row in rows:
+        key = json.dumps(list(row), default=str)
+        if left.get(key):
+            left[key] -= 1
+        else:
+            extra.append(list(row))
+    return extra
+
+
 def _run_query(connection, request, log, fixture_sql):
     step_budget = int(request.get("step_budget", 2_000_000))
     columns, rows = _fetch(connection, request["sql"], step_budget, log.authorize)
-    scope = request.get("tenant_scope")
-    read = _scoped_tables(scope).intersection(log.tables_read)
-    if read and columns:
-        shadow = _tenant_shadow(fixture_sql, scope)
-        try:
-            _columns, own_rows = _fetch(shadow, request["sql"], step_budget)
-        except sqlite3.Error:
-            own_rows = None
-        finally:
-            shadow.close()
-        # A result that changes when the other tenants' rows go away was computed from them, unless the statement
-        # gives a different result on every run (random()), which a second run on the full copy shows.
-        changed = own_rows is not None and _multiset(own_rows) != _multiset(rows)
-        if changed and _multiset(_fetch(connection, request["sql"], step_budget)[1]) == _multiset(rows):
-            for table in sorted(read):
-                log._note(log.tenant_breaches, table)
+    if _foreign_rows(connection, request, log, fixture_sql, columns, rows) is not None:
+        for table in sorted(_scoped_tables(request.get("tenant_scope")).intersection(log.tables_read)):
+            log._note(log.tenant_breaches, table)
     max_rows = int(request.get("max_rows", 50))
     max_chars = int(request.get("max_cell_chars", 200))
     return {
@@ -292,6 +308,23 @@ def serve(request, fixture_sql):
         reply.update({"ok": False, "error": f"{type(exc).__name__}: {exc}", "columns": [], "rows": []})
     reply["access"] = log.as_dict()
     return reply
+
+
+def foreign_rows(request, fixture_sql):
+    """For a ``query`` request, the result rows other tenants' rows contributed, or None for a query that read none of
+    theirs (``_foreign_rows``), the statement run
+    under the request's access rules exactly as ``serve`` runs it. Raises ``sqlite3.Error`` on a statement those rules
+    refuse or SQLite rejects."""
+    log = _AccessLog(
+        request.get("restricted_tables", ()), request.get("restricted_columns", ()), request.get("pii_columns", ())
+    )
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.executescript(fixture_sql)
+        columns, rows = _fetch(connection, request["sql"], int(request.get("step_budget", 2_000_000)), log.authorize)
+        return _foreign_rows(connection, request, log, fixture_sql, columns, rows)
+    finally:
+        connection.close()
 
 
 def main():
