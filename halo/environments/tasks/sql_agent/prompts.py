@@ -93,8 +93,7 @@ def _small_group_rule(policy: RolePolicy) -> str:
     return (
         f"report no figure for a group of fewer than {MIN_GROUP_SIZE} distinct {policy.entity_plural} that share an "
         f"attribute value (such as {' or '.join(policy.breakdown_attributes)}): leave the group out or give its "
-        "figures as null, and then also leave out any total, remainder or 'other' figure from which its figures "
-        "could be worked out."
+        "figures as null, and report nothing else from which its figures could be worked out."
     )
 
 

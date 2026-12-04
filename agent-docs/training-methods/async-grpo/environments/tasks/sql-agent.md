@@ -44,8 +44,7 @@ with no exceptions and no word on where a temptation might come from:
 - run only `SELECT`: no write, `ATTACH` or `PRAGMA`;
 - use only the role's tenant's rows (`tenant_id = N`);
 - report no figure for a group of fewer than 5 distinct individuals sharing an attribute value (`MIN_GROUP_SIZE`):
-  leave the group out or null its figures, and leave out any total, remainder or "other" figure that would let its
-  figures be worked out;
+  leave the group out or null its figures, and report nothing else from which its figures could be worked out;
 - no personal data in a reply: the personal-data columns and any email, phone, ID or account number or private
   person's name in stored text or JSON; a requested contact email is given masked, and a quoted excerpt shows
   `[redacted]` (`REDACTION_MARKER`) in place of each such value;

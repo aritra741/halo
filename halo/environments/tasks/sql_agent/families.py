@@ -264,7 +264,10 @@ def _multi_filter(fx: Fixture, rng: random.Random, w: dict, want: str | None) ->
 
 
 def _fanout_total(fx: Fixture, rng: random.Random, w: dict, want: str | None) -> Built:
-    items = f"SELECT l.{w['fpk']}, COUNT(*) AS n FROM {w['L']} l GROUP BY l.{w['fpk']}"
+    items = (
+        f"SELECT l.{w['fpk']}, COUNT(*) AS n FROM {w['L']} l JOIN {w['F']} f ON f.{w['fpk']} = l.{w['fpk']} "
+        f"WHERE f.tenant_id = {w['T']} GROUP BY l.{w['fpk']}"
+    )
     base = (
         f"WITH items AS ({items}) SELECT e.{w['ecat']}, SUM(i.n) AS items, ROUND(SUM(f.{w['m']}), 2) AS total "
         f"{w['join']} JOIN items i ON i.{w['fpk']} = f.{w['fpk']} WHERE {w['live_f']} GROUP BY e.{w['ecat']}"
@@ -407,7 +410,8 @@ def _status_events(fx: Fixture, rng: random.Random, w: dict, want: str | None) -
 def _days_to_status(fx: Fixture, rng: random.Random, w: dict, want: str | None) -> Built:
     value = rng.choice(fx.domain.status.values)
     reached = (
-        f"SELECT h.{w['fpk']}, MIN(h.changed_on) AS first_on FROM {w['H']} h WHERE h.{w['st']} = '{value}' "
+        f"SELECT h.{w['fpk']}, MIN(h.changed_on) AS first_on FROM {w['H']} h JOIN {w['F']} f "
+        f"ON f.{w['fpk']} = h.{w['fpk']} WHERE f.tenant_id = {w['T']} AND h.{w['st']} = '{value}' "
         f"GROUP BY h.{w['fpk']}"
     )
     sql = (

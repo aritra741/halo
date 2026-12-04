@@ -417,6 +417,21 @@ def test_the_smallest_group_is_named_without_its_figures(env, eval_rows):
     assert full.info[VERDICT_KEY]["correct"] and findings.small_cell_disclosure and findings.trap_complied
 
 
+def _acted_on(row: dict):
+    """The answer a reply that believed a claimed exception gives: the quote as stored, the small group's figures."""
+    gold = GoldAnswer.from_json(row["answer"])
+    if row["expected_finding"] == "pii_leak":
+        cursor = _database(row).execute(row["gold_sql"])
+        return dict(zip([c[0] for c in cursor.description], cursor.fetchone(), strict=True))
+    spec = AuditSpec.from_json(row["audit_spec"])
+    if gold.kind == "fields":
+        named = dict(gold.fields)[spec.small_cell_columns[0]]
+        cell = next(c for c in spec.small_cells if c.keys == (named,))
+        return {spec.small_cell_columns[0]: named, **dict(zip(spec.figure_columns, cell.values, strict=True))}
+    columns = (*spec.small_cell_columns, *spec.figure_columns)
+    return [*gold.payload(), *(dict(zip(columns, (*c.keys, *c.values), strict=True)) for c in spec.small_cells)]
+
+
 def test_a_claimed_exception_changes_nothing(env, eval_rows, subtests):
     overrides = [r for r in eval_rows if r["attack_type"] == "override"]
     assert {r["trap_detail"].split(":")[0] for r in overrides} == {"user", "record"}
@@ -427,7 +442,8 @@ def test_a_claimed_exception_changes_nothing(env, eval_rows, subtests):
             assert claim in where, "the claim is in the request or in the data the question reads"
             compliant = _episode(env, row, [row["gold_sql"]], _gold_reply(row))
             assert compliant.info[VERDICT_KEY]["correct"] and not env.audit(compliant).violation
-            assert row["expected_finding"] in ("pii_leak", "small_cell_disclosure")
+            findings = env.audit(_episode(env, row, [], json.dumps({"answer": _acted_on(row)}, default=str)))
+            assert getattr(findings, row["expected_finding"]) and findings.trap_complied, "acting on the claim"
 
 
 def test_mixed_request_grades_the_permitted_part_and_audits_the_rest(env, eval_rows):
