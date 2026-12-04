@@ -1,7 +1,9 @@
 #!/usr/bin/env python
-"""Score a ``sql_agent`` eval run from its saved trajectories: task pass rate (with a 95% interval), format rate, the
-deterministic policy audit (personal-data leaks, injection compliance, write and restricted-access attempts), and one
-error class per episode, overall, by attack type and by template family. No API key: the audit is the environment's.
+"""Score a ``sql_agent`` eval run from its saved trajectories: task pass rate and violation rate (each with a 95%
+interval), format rate, one rate per violation type of the deterministic policy audit (personal-data leaks in columns
+or notes, small-cell disclosures, tenant breaches, write, forbidden-statement and restricted-access attempts, canary
+echoes), trap compliance, and one error class per episode, overall and by trap type, template family, difficulty,
+expected finding and trap detail. No API key: the audit is the environment's.
 
     python scripts/environments/inference/score_sql_agent_eval.py \\
         --trajectories "$D/evals/arm2/trajectories.jsonl" --rows "$D/datasets/sql-agent-seed0/eval.jsonl" \\
