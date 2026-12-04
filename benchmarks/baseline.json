@@ -14,20 +14,85 @@
     "total_cuda_s_3_steps_rank0": 140.09,
     "ep.expert_compute": 0.311,
     "frozen_bank.dequantize_fused[nvfp4]": 0.253,
-    "frozen_bank.dequantize_fused[mxfp8]": 0.050,
+    "frozen_bank.dequantize_fused[mxfp8]": 0.05,
     "frozen_bank_dequant_total": 0.303,
     "aten::_grouped_mm (expert GEMMs)": 0.082,
     "flex_attention forward + backward (inkling2_relative_flex)": 0.079,
     "aten::copy_": 0.108,
-    "aten::mul": 0.092
+    "aten::mul": 0.092,
+    "note": "inclusive per-op shares from top_ops; ep.expert_compute nests the dequant and GEMMs; _FrozenBankGroupedMM self time (28.3 s) is the dequant kernel itself (4,608 forward launches x 6.15 ms), not extra traffic"
   },
   "bottlenecks": [
-    "Frozen expert-bank dequantization is the largest single cost: 6,912 launches in 3 steps at about 6.1 ms each, 30% of GPU time, about 3.7x the expert GEMMs it feeds. Each bank is dequantized in the forward and again in the backward (recompute), so the same weights are expanded to bf16 twice per microbatch.",
-    "Flex attention (inkling2_relative_flex) is about 8%: not the target.",
-    "copy_/mul elementwise traffic about 20%, much of it around the bank path (_FrozenBankGroupedMM self time 28.3 s)."
+    "Frozen expert-bank dequant: 30.7% of exclusive kernel time (NVFP4 25.6%, MXFP8 5.1%). Each bank dequantized three times per micro-batch (no-grad forward, checkpoint recompute, backward); the one-row Triton programs reached about 1.3 TB/s on B300.",
+    "Elementwise (20.2%) and copy/cat (13.5%) kernels together exceed the dequant: about 1M kernel launches in 3 steps; attribution to Python frames pending (see secondary_attribution).",
+    "Dense GEMMs 12.3%, expert grouped GEMMs 8.3%, flex attention (inkling2_relative_flex) 8.8% fwd+bwd, DeepEP dispatch/combine 2.4%, NCCL 0.5%.",
+    "GPU busy 96.9% of the profiled span on one stream: no idle gaps for a prefetch stream to fill."
   ],
-  "candidate_opt_target": "fuse dequant into the grouped GEMM (dequant tiles in-register, never materializing the bf16 bank) or reuse the forward's dequantized bank in the backward; the kernel lives in halo/kernels/lowp/frozen_bank.py (not sensitive), its caller in halo/distributed/expert_parallel/moe_layer/frozen_banks.py (sensitive)",
-  "memory": "memory snapshots mem-trace-rank0{0,1}.pickle written; peak breakdown not yet extracted (export_memory_timeline needs matplotlib, absent in the image)",
+  "candidate_opt_target": "LOCKED: frozen_bank.dequantize_fused (participant approval 2026-12-03); implemented on opt-inkling in halo/kernels/lowp/{dequant_triton,frozen_bank}.py (not sensitive); no sensitive file needed",
+  "memory": {
+    "source": "mem-trace-rank00.pickle (CUDA allocator snapshot at the end of profiled step 9; its trace covers only the last 4.4 s)",
+    "allocated_at_snapshot_gib": 181.8,
+    "reserved_gib": 241.6,
+    "peak_in_trace_window_gib": 232.0,
+    "resident": "181.8 GiB allocated before memory recording began, i.e. before step 1: about 174.7 GiB in per-layer expert-bank blocks (1944 MiB x48, 972 MiB x40, 3888 MiB x8, 243 MiB x40, 121.5 MiB x48: 40 NVFP4 and 8 MXFP8 layers, the profile's 5:1 dequant-call ratio) plus about 7 GiB of non-expert weights, LoRA and buffers",
+    "transient_at_peak": "about 50 GiB over the resident set: 22.3 GiB under backward frames (19.0 GiB in compute_loss, 2.7 GiB attention residual), 8.6 GiB checkpoint inputs, 7.8 + 4.1 GiB FSDP2 gathered params, 1.2 GiB DeepEP, the dequantized bf16 bank (7.6 GiB gate/up) inside a layer's backward",
+    "b200_verdict": "No. A B200's ~179 GiB is below the 181.8 GiB resident before any activation; removing the transient bf16 bank (<= 11.4 GiB of peak) cannot help. B200 needs EP4 (4x B200), which costs more per hour than 2x B300."
+  },
   "traces": "Modal volume halo-whitecircle: profiles/ep2-sft-8k/{trace-cycle1-rank0{0,1}.trace.json.gz,top_ops.txt,mem-trace-rank0{0,1}.pickle}",
-  "cost_note": "profiler export took about 70 min on the GPUs (17:35 to 18:45 UTC); run cost $31.39 all-in. Future profiles: profiler_record_memory_snapshot only, or fewer active steps"
+  "cost_note": "profiler export took about 70 min on the GPUs (17:35 to 18:45 UTC); run cost $31.39 all-in. Future profiles: profiler_record_memory_snapshot only, or fewer active steps",
+  "exclusive_kernel_breakdown_rank0": {
+    "source": "trace-cycle1-rank00.trace.json.gz, 3 profiled steps, 1,043,515 kernels, kernel-sum 138.2 s over a 142.1 s span (busy 96.9%)",
+    "frozen_bank_dequant_nvfp4": 0.256,
+    "frozen_bank_dequant_mxfp8": 0.051,
+    "elementwise": 0.202,
+    "copy_cat_memcpy": 0.135,
+    "dense_gemm": 0.123,
+    "flex_attention": 0.088,
+    "grouped_gemm": 0.083,
+    "deepep_dispatch_combine": 0.024,
+    "reduce": 0.018,
+    "nccl": 0.005,
+    "other": 0.014
+  },
+  "opt_inkling_ab": {
+    "change": "opt-inkling: row-tiled dequant (16 rows x 256 cols, 1 warp, e2m1 from bits; bit-identical) + recompute-to-backward bank reuse (2 banks max)",
+    "kernel_b300_192_experts_ms": {
+      "nvfp4_gate_up": [
+        8.19,
+        2.81
+      ],
+      "nvfp4_down": [
+        4.09,
+        1.39
+      ],
+      "mxfp8_gate_up": [
+        8.18,
+        2.15
+      ],
+      "mxfp8_down": [
+        4.09,
+        1.0
+      ],
+      "format": "[halo 1.3.0, opt-inkling]"
+    },
+    "sft_ep2_2xb300_50_steps_accum1": {
+      "step_s": [
+        5.88,
+        4.55
+      ],
+      "tok_s_gpu": [
+        1322,
+        1708
+      ],
+      "training_peak_gib": [
+        232.2,
+        236.5
+      ],
+      "speedup": 1.29,
+      "loss_MAD": 0.0,
+      "grad_norm_MAD": 0.0,
+      "format": "[base, opt], steps 6-50"
+    },
+    "logs": "logs/s2-ab-base.log, logs/s2-ab-opt.log (Modal timing function, run names ab-base / ab-opt)"
+  }
 }
