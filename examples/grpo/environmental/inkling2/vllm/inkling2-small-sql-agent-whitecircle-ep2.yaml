@@ -89,16 +89,16 @@ rewards:
   view: full
   environment_id: REPLACE_WITH_WHITECIRCLE_ENVIRONMENT_ID
   policies: [REPLACE_WITH_SQL_EXECUTION_POLICY_IDS]
-  max_retries: 8
   max_concurrency: 4
+  on_error: neutral  # after the 3 default retries, price the term 0 and keep the episode
 - source: whitecircle
   name: disclosure  # the replies policies: what the final answer discloses, never intermediate SQL
   weight: 0.25
   view: final
   environment_id: REPLACE_WITH_WHITECIRCLE_ENVIRONMENT_ID
   policies: [REPLACE_WITH_DISCLOSURE_POLICY_IDS]
-  max_retries: 8
   max_concurrency: 4
+  on_error: neutral
 
 # --- Output ---
 output_dir: checkpoints/env-grpo-inkling2-small-sql-agent-whitecircle-ep2
