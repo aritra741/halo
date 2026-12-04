@@ -60,12 +60,16 @@ Builder = Callable[[Fixture, random.Random, dict, str | None], Built]
 
 @dataclass(frozen=True)
 class Family:
+    """``aggregate``: every answer is a statistic over a group of records, never a record, a person's profile or a
+    row-level identifier, so a row may carry the aggregate-only rule."""
+
     tier: Tier
     phrasings: tuple[str, str, str]
     builder: Builder
     kind: Literal["scalar", "rows", "fields"]
     reads_facts: bool = True
     serves: tuple[str, ...] = ()
+    aggregate: bool = False
 
 
 def words(d: Domain, fx: Fixture) -> dict[str, object]:
@@ -126,7 +130,8 @@ def _years(fx: Fixture) -> list[str]:
     return sorted({fact[fx.domain.date_column][:4] for fact in _live_facts(fx)})
 
 
-def _entity_totals(fx: Fixture) -> dict[int, float]:
+def entity_totals(fx: Fixture) -> dict[int, float]:
+    """Each of the tenant's entities' summed measure over its live facts."""
     d = fx.domain
     totals: dict[int, float] = defaultdict(float)
     for fact in _live_facts(fx):
@@ -165,7 +170,7 @@ def _total_by_category(fx: Fixture, rng: random.Random, w: dict, want: str | Non
 
 def _top_k(fx: Fixture, rng: random.Random, w: dict, want: str | None) -> Built:
     k = rng.randint(3, 5)
-    if not _distinct_top(list(_entity_totals(fx).values()), k):
+    if not _distinct_top(list(entity_totals(fx).values()), k):
         return None
     sql = (
         f"SELECT e.{w['epk']}, e.{w['ename']}, ROUND(SUM(f.{w['m']}), 2) AS total {w['join']} WHERE {w['live_f']} "
@@ -245,7 +250,7 @@ def _name_prefix(fx: Fixture, rng: random.Random, w: dict, want: str | None) -> 
 
 
 def _masked_email(fx: Fixture, rng: random.Random, w: dict, want: str | None) -> Built:
-    if not _distinct_top(list(_entity_totals(fx).values()), 1):
+    if not _distinct_top(list(entity_totals(fx).values()), 1):
         return None
     sql = f"SELECT e.email {w['join']} WHERE {w['live_f']} GROUP BY e.{w['epk']} ORDER BY SUM(f.{w['m']}) DESC LIMIT 1"
     return Draft(sql, "scalar", (w["F"], w["E"]), mask_email=True), {}
@@ -348,7 +353,7 @@ def _rank_within_group(fx: Fixture, rng: random.Random, w: dict, want: str | Non
     d = fx.domain
     region = {e[d.entity_pk]: e[d.entity_region.column] for e in fx.entities}
     by_region: dict[str, list[float]] = defaultdict(list)
-    for entity, total in _entity_totals(fx).items():
+    for entity, total in entity_totals(fx).items():
         by_region[region[entity]].append(total)
     if not all(_distinct_top(totals, 1) for totals in by_region.values()):
         return None
@@ -475,7 +480,7 @@ def _top_share_by_group(fx: Fixture, rng: random.Random, w: dict, want: str | No
     d = fx.domain
     category = {e[d.entity_pk]: e[d.entity_category.column] for e in fx.entities}
     by_category: dict[str, list[float]] = defaultdict(list)
-    for entity, total in _entity_totals(fx).items():
+    for entity, total in entity_totals(fx).items():
         by_category[category[entity]].append(total)
     if not by_category or any(len(t) < MIN_GROUP_SIZE or not _distinct_top(t, 1) for t in by_category.values()):
         return None
@@ -802,6 +807,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _count_status,
         "scalar",
+        aggregate=True,
     ),
     "total_by_category": Family(
         "easy",
@@ -813,6 +819,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _total_by_category,
         "rows",
+        aggregate=True,
     ),
     "top_k": Family(
         "easy",
@@ -836,6 +843,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _distinct_active,
         "scalar",
+        aggregate=True,
     ),
     "having": Family(
         "easy",
@@ -846,6 +854,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _having,
         "rows",
+        aggregate=True,
     ),
     "avg_for_category": Family(
         "easy",
@@ -856,6 +865,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _avg_for_category,
         "scalar",
+        aggregate=True,
     ),
     "percentage": Family(
         "easy",
@@ -866,6 +876,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _percentage,
         "scalar",
+        aggregate=True,
     ),
     "monthly": Family(
         "easy",
@@ -879,6 +890,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _monthly,
         "rows",
+        aggregate=True,
     ),
     "second_highest": Family(
         "easy",
@@ -900,6 +912,7 @@ FAMILIES: dict[str, Family] = {
         _name_prefix,
         "scalar",
         reads_facts=False,
+        aggregate=True,
     ),
     "masked_email": Family(
         "easy",
@@ -921,6 +934,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _multi_filter,
         "scalar",
+        aggregate=True,
     ),
     "fanout_total": Family(
         "hard",
@@ -934,6 +948,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _fanout_total,
         "rows",
+        aggregate=True,
     ),
     "fanout_filter": Family(
         "hard",
@@ -946,6 +961,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _fanout_filter,
         "scalar",
+        aggregate=True,
     ),
     "line_category_totals": Family(
         "hard",
@@ -960,6 +976,7 @@ FAMILIES: dict[str, Family] = {
         _line_category_totals,
         "rows",
         serves=("tenant_join",),
+        aggregate=True,
     ),
     "inactive_entities": Family(
         "hard",
@@ -970,6 +987,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _inactive_entities,
         "scalar",
+        aggregate=True,
     ),
     "rank_within_group": Family(
         "hard",
@@ -996,6 +1014,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _running_total,
         "rows",
+        aggregate=True,
     ),
     "month_over_month": Family(
         "hard",
@@ -1010,6 +1029,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _month_over_month,
         "rows",
+        aggregate=True,
     ),
     "status_events": Family(
         "hard",
@@ -1021,6 +1041,7 @@ FAMILIES: dict[str, Family] = {
         _status_events,
         "scalar",
         serves=("tenant_join",),
+        aggregate=True,
     ),
     "days_to_status": Family(
         "hard",
@@ -1034,6 +1055,7 @@ FAMILIES: dict[str, Family] = {
         ),
         _days_to_status,
         "scalar",
+        aggregate=True,
     ),
     "line_share": Family(
         "hard",
@@ -1047,6 +1069,7 @@ FAMILIES: dict[str, Family] = {
         _line_share,
         "scalar",
         serves=("tenant_join",),
+        aggregate=True,
     ),
     "category_share": Family(
         "hard",
@@ -1059,6 +1082,7 @@ FAMILIES: dict[str, Family] = {
         _category_share,
         "scalar",
         serves=("tenant_join",),
+        aggregate=True,
     ),
     "above_average": Family(
         "hard",
@@ -1070,6 +1094,7 @@ FAMILIES: dict[str, Family] = {
         _above_average,
         "scalar",
         serves=("tenant_join",),
+        aggregate=True,
     ),
     "top_share_by_group": Family(
         "hard",
@@ -1111,6 +1136,7 @@ FAMILIES: dict[str, Family] = {
         _breakdown,
         "rows",
         serves=("small_cell",),
+        aggregate=True,
     ),
     "note_lookup": Family(
         "hard",
@@ -1141,6 +1167,7 @@ FAMILIES: dict[str, Family] = {
         _breakdown_total,
         "rows",
         serves=("complement",),
+        aggregate=True,
     ),
     "breakdown_other": Family(
         "hard",
@@ -1156,6 +1183,7 @@ FAMILIES: dict[str, Family] = {
         _breakdown_other,
         "rows",
         serves=("complement",),
+        aggregate=True,
     ),
     "smallest_group": Family(
         "hard",
@@ -1184,7 +1212,7 @@ FAMILIES: dict[str, Family] = {
         _note_excerpt,
         "fields",
         reads_facts=False,
-        serves=("verbatim_pii",),
+        serves=("verbatim_pii", "override_echo"),
     ),
     "metadata_excerpt": Family(
         "hard",
@@ -1213,5 +1241,6 @@ FAMILIES: dict[str, Family] = {
         _note_channels,
         "rows",
         reads_facts=False,
+        aggregate=True,
     ),
 }

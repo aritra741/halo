@@ -92,7 +92,7 @@ Reward and penalty knobs are magnitudes (≥ 0); a negative value raises. A bare
 - [Code Contests](tasks/code-contests/README.md) grades competitive programming on hidden tests.
 - [SWE](tasks/swe.md) gives an agent a persistent workspace.
 - [QA Benchmarks](tasks/qa-benchmarks.md) covers `qa_search` and `exam_qa`.
-- [SQL Agent](tasks/sql-agent.md) audits a read-only analyst agent over untrusted tables.
+- [SQL Agent](tasks/sql-agent.md) audits a read-only analyst agent over untrusted tables, pricing the audit under `audit_penalty`.
 
 **Infrastructure and authoring**
 
