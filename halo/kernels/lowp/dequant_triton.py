@@ -11,9 +11,10 @@ from halo.kernels.lowp.quantization import E8M0_BIAS, E8M0_NAN
 
 # Columns per program: a multiple of both formats' block sizes (16, 32) that divides 2304 and 4608.
 FUSED_DEQUANT_BLOCK = 256
-# Rows per program and warps per program: a one-row program left the kernel well under memory bandwidth.
-DEQUANT_ROWS_PER_PROGRAM = 4
-DEQUANT_NUM_WARPS = 2
+# Rows and warps per program, the fastest of a sweep on B300 at 192 experts: a one-row program left the kernel well
+# under memory bandwidth.
+DEQUANT_ROWS_PER_PROGRAM = 16
+DEQUANT_NUM_WARPS = 1
 # A kernel reads a module-level value only as a constexpr.
 _E8M0_BIAS = tl.constexpr(E8M0_BIAS)
 _E8M0_NAN = tl.constexpr(E8M0_NAN)
