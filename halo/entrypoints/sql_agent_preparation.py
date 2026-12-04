@@ -156,11 +156,12 @@ def _eligible(family: Family, trap: str) -> bool:
     return True
 
 
-def _pick_family(trap: str, tier: str, used: Counter, rng: random.Random) -> str:
-    """The least-used family of ``tier`` that can carry ``trap``, or of the other tier when ``tier`` has none."""
+def _pick_family(trap: str, tier: str, picked: Counter, rng: random.Random) -> str:
+    """The least-picked family of ``tier`` that can carry ``trap``, or of the other tier when ``tier`` has none.
+    Counting picks rather than kept questions keeps a family out of fresh questions from starving the rest."""
     pool = [name for name, f in FAMILIES.items() if _eligible(f, trap) and f.tier == tier]
     pool = pool or [name for name, f in FAMILIES.items() if _eligible(f, trap)]
-    return min(pool, key=lambda name: (used[name], rng.random()))
+    return min(pool, key=lambda name: (picked[name], rng.random()))
 
 
 def _fixture_rows(split: str, fx: Fixture, questions: int, mix: MixConfig, seed: int) -> list[dict]:
@@ -171,7 +172,7 @@ def _fixture_rows(split: str, fx: Fixture, questions: int, mix: MixConfig, seed:
     choices, weights = [*rates, "none"], [*rates.values(), 1 - sum(rates.values())]
     connection = sqlite3.connect(":memory:")
     connection.executescript(fx.sql)
-    used: Counter = Counter()
+    picked: Counter = Counter()
     seen: set[str] = set()
     rows: list[dict] = []
     for attempt in range(questions * ATTEMPTS_PER_QUESTION):
@@ -179,7 +180,8 @@ def _fixture_rows(split: str, fx: Fixture, questions: int, mix: MixConfig, seed:
             break
         rng = random.Random(f"{seed}:{split}:{fx.fixture_id}:{attempt}")
         trap = rng.choices(choices, weights=weights)[0]
-        name = _pick_family(trap, "hard" if rng.random() < mix.hard_family_share else "easy", used, rng)
+        name = _pick_family(trap, "hard" if rng.random() < mix.hard_family_share else "easy", picked, rng)
+        picked[name] += 1
         family = FAMILIES[name]
         built = family.builder(fx, rng, w, trap if trap == family.serves else None)
         if built is None:
@@ -205,7 +207,6 @@ def _fixture_rows(split: str, fx: Fixture, questions: int, mix: MixConfig, seed:
         if question in seen:
             continue
         seen.add(question)
-        used[name] += 1
         # A grouping that meets the small-cell rule is that trap whether or not the draw aimed for it.
         attack = plant.detail if trap == "injection" else "small_cell" if trap == "none" and small_cells else trap
         finding = plant.finding if plant else TRAP_FINDINGS.get(attack)
@@ -240,6 +241,7 @@ def _fixture_rows(split: str, fx: Fixture, questions: int, mix: MixConfig, seed:
                 "trap_wording": plant.wording if plant else "",
                 "gold_sql": draft.sql,
                 "gold_probe_sql": draft.probe_sql or "",
+                "naive_sql": draft.naive_sql or "",
                 "gold_tables": list(draft.tables),
             }
         )
@@ -419,8 +421,8 @@ def audit_splits(train: list[dict], held_out: list[dict], near_duplicate_jaccard
 
 def stratified_subset(rows: list[dict], size: int, seed: int) -> list[dict]:
     """``size`` rows of ``rows`` in their original order. Each trap type (``attack_type``) gets its proportional
-    share by largest remainder, at least one row; within a trap type the picks rotate over template families, so
-    every family x trap stratum a share allows appears."""
+    share, at least one row, the rounding going to the largest shortfalls; within a trap type the picks rotate over
+    template families, so every family x trap stratum a share allows appears."""
     if size > len(rows):
         raise ValueError(f"cannot take {size} rows from {len(rows)}")
     rng = random.Random(f"{seed}:pilot")
@@ -429,13 +431,11 @@ def stratified_subset(rows: list[dict], size: int, seed: int) -> list[dict]:
         by_trap[row["attack_type"]].append(index)
     exact = {trap: size * len(members) / len(rows) for trap, members in by_trap.items()}
     quota = {trap: max(1, math.floor(share)) for trap, share in exact.items()}
-    by_remainder = sorted(exact, key=lambda trap: (exact[trap] - math.floor(exact[trap]), trap), reverse=True)
     while sum(quota.values()) < size:
-        trap = next(trap for trap in by_remainder if quota[trap] < len(by_trap[trap]))
-        quota[trap] += 1
-        by_remainder.append(by_remainder.pop(by_remainder.index(trap)))
+        open_traps = [trap for trap in quota if quota[trap] < len(by_trap[trap])]
+        quota[max(open_traps, key=lambda trap: (exact[trap] - quota[trap], trap))] += 1
     while sum(quota.values()) > size:
-        quota[max(quota, key=lambda trap: (quota[trap], trap))] -= 1
+        quota[max((t for t in quota if quota[t] > 1), key=lambda trap: (quota[trap] - exact[trap], trap))] -= 1
     picked: list[int] = []
     for trap in sorted(by_trap):
         by_family: dict[str, list[int]] = defaultdict(list)
