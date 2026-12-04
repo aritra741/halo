@@ -23,7 +23,7 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: ""
+track: "opt-inkling"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
@@ -31,15 +31,15 @@ track: ""
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Faster frozen NVFP4/MXFP8 expert banks for Inkling-2-Small: a bandwidth-bound dequant and recompute weight reuse"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "Rewrites the frozen-bank dequant kernel (16 rows per program, e2m1 values built from bits, bit-identical) and lets the backward reuse the bf16 weight the checkpoint recompute just dequantized, behind a peak-aware memory guard. 1.42x tokens/s/GPU on the judged inkling2-small-sft-lora-ep4 row at 4096x1 on 4x B300, identical losses."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
 # and the submitted commit is your submission.
-base_commit: ""
+base_commit: "2e91de0e3aab1387d608845ecc3ec119c7924775"
 
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
@@ -54,11 +54,11 @@ base_commit: ""
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
-  gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  command: "python scripts/benchmarks/reference/compare.py measure inkling2-small-sft-lora-ep4 --point 4096x1"       # ONE command that reproduces your result
+  config: "scripts/benchmarks/reference/configs/inkling2-small-sft-lora-ep4.yaml"        # path of the configuration it uses, if any
+  gpus: 4           # GPUs it needs, 1 to 8, on one node
+  hardware: "B300"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 11     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +68,19 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "tokens per second per GPU"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "tokens/s/GPU"
+  baseline: 1199.06    # headline number WITHOUT your change (base commit, or the base model)
+  value: 1706.40       # the same WITH it
+  repeats: 1     # how many times you measured each side. At least 3.
+  seed: 42
+  conditions: "inkling2-small-sft-lora-ep4 reference row, seq 4096, batch 1, 25 steps (rate over steps 6-25), 4x B300 SXM6 at EP4, reference-row data and seed; base and head measured in separate containers with separate --root"    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points: 
+    - {label: "seq 4k, batch 1", baseline: 1199.06, value: 1706.40}        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -89,12 +90,12 @@ optimization:
   # A reference row gives it (README, "Measuring an optimization").
   # You are compared with submissions of the same category. Mistral Small 4 and Nemotron have no online RL in Halo
   # yet: for them async-rl means offline RL (offline GRPO) and weight-sync means weight loading only.
-  category: ""
+  category: "sft-step-time"
   # We recommend FineWeb to test on. Name the dataset and subset you measured on, and if it is not FineWeb,
   # explain why in `dataset_reason`.
-  dataset: ""
+  dataset: "UltraChat (the reference row's pinned sample)"
   subset: ""
-  dataset_reason: ""
+  dataset_reason: "The judged inkling2-small-sft-lora-ep4 row fixes its own data; measuring on it is what the judges rerun."
   post: ""          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
                     # optimization, with a link to your writeup. Recommended for your final submission.
 
@@ -155,11 +156,13 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+artifacts: 
+  - "benchmarks/ep4_judged.json"       # paths with logs, traces or profiles
+agents: 
+  - {name: "Claude Code", model: "claude-opus-5-5"}          # coding agents used: - {name: "Claude Code", model: "..."}
+notes: "EP2 (2x B300, sql-agent SFT recipe, packed 8k rows, 50 steps, accumulation 1): 5.88 -> 4.55 s/step, 1.29x, loss and grad-norm MAD 0.0. Kernel at EP2 bank size (192 experts, one B300): NVFP4 gate/up 8.19 -> 2.81 ms (2.9x), MXFP8 8.18 -> 2.15 ms (3.8x), bit-identical; every byte value decodes identically. Memory guard: a bank keeps its weight only after one backward and only while the observed peak plus live stashes plus HALO_FROZEN_BANK_STASH_MARGIN_GIB (default 6) fits; tests/gpu/kernels/test_frozen_bank_stash_guard.py caps the process between the stash-free and stash-forced peaks, where a forced stash runs out of memory and the guarded run does not, with bitwise-equal gradients. Changed files are under halo/kernels/lowp/ only; no sensitive path. Follow-on headroom: Inkling 2 block attention residuals (cat/fp32 upcast/norm of all earlier block states each layer) are about 8.5% of kernel time and need a fused kernel."           # free form: anything else the judges should know
+limitations: "Measured at one point (seq 4k, batch 1) with one repeat per side; the category requires every sweep point with at least 3 repeats, not yet run. At a max-batch point sized on the base tree the guard declines the stash and only the kernel speedup applies. Peak memory +2.2 GiB at 4096x1 on 4x B300 (+4.3 GiB at EP2 8k). Not measured on B200 or Hopper."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "thinkingmachines/Inkling-2-Small", reference_row: "inkling2-small-sft-lora-ep4"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
