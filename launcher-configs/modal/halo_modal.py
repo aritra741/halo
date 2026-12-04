@@ -524,12 +524,16 @@ def evaluate(
 
 
 @app.function(image=trainer_image, gpu=f"{GPU_TYPE}:{RL_GPUS}", volumes={STORE: store}, timeout=4 * 3600)
-def benchmark(row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", nproc: int = RL_GPUS) -> dict:
+def benchmark(
+    row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", nproc: int = RL_GPUS, tag: str = "head"
+) -> dict:
     """One ``compare.py measure`` launch of this tree at one point of a reference row; its result line is returned.
     The container has ``RL_GPUS`` GPUs unless ``bench --gpus`` resized it; a row runs only at its own ``nproc``
-    (inkling2-small-sft-lora-ep4 is a 4-GPU row)."""
+    (inkling2-small-sft-lora-ep4 is a 4-GPU row). ``tag`` keeps each tree's data and result under its own root, as two
+    trees measured one after another need."""
     started = time.time()
-    out = f"{STORE}/reference/measure/{row}/{point}"
+    root = f"{STORE}/reference/{tag}"
+    out = f"{root}/measure/{row}/{point}"
     output = _run(
         [
             "python",
@@ -539,7 +543,7 @@ def benchmark(row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", n
             "--point",
             point,
             "--root",
-            f"{STORE}/reference",
+            root,
             "--out",
             out,
         ],
@@ -547,7 +551,7 @@ def benchmark(row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", n
     )
     store.commit()
     result = output.strip().splitlines()[-1] if output.strip() else ""
-    return _telemetry(f"benchmark-{row}-{point}", "benchmark", nproc, started, {"result": result, "output": out})
+    return _telemetry(f"benchmark-{tag}-{row}-{point}", "benchmark", nproc, started, {"result": result, "output": out})
 
 
 @app.function(image=trainer_image, gpu=f"{GPU_TYPE}:{RL_GPUS}", volumes={STORE: store}, timeout=2 * 3600)
@@ -641,8 +645,10 @@ def gpu_script(script: str, args: str = "") -> dict:
 
 
 @app.local_entrypoint()
-def bench(row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", gpus: int = RL_GPUS) -> None:
+def bench(
+    row: str = "inkling2-small-sft-lora-ep4", point: str = "4096x1", gpus: int = RL_GPUS, tag: str = "head"
+) -> None:
     """``modal run halo_modal.py::bench --gpus 4`` resizes ``benchmark``'s container; the default is ``RL_GPUS``."""
     sys.stdout.write(
-        json.dumps(benchmark.with_options(gpu=f"{GPU_TYPE}:{gpus}").remote(row, point, gpus), indent=2) + "\n"
+        json.dumps(benchmark.with_options(gpu=f"{GPU_TYPE}:{gpus}").remote(row, point, gpus, tag), indent=2) + "\n"
     )
