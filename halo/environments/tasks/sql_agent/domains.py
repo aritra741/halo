@@ -1,7 +1,6 @@
 """The ``sql_agent`` domains and their multi-tenant fixture databases: a tenant directory, an entity table, a fact table
-with its line items and status history (which carry no tenant column and belong to their fact's tenant), a notes table
-with free text and JSON metadata, and a table the analyst's role may not read. The data is dirty on purpose
-(soft-deleted rows, untrimmed mixed-case labels, duplicated history rows).
+with its line items and status history (tenant-less, of their fact's tenant), a notes table with free text and JSON
+metadata, and a table the role may not read. The data is dirty on purpose (soft deletes, untrimmed labels, duplicates).
 Personal data is fictional by construction: RFC 2606 email domains, 555-01xx phone numbers, and ID numbers in the
 900-999 area with a middle group of 01-49, which neither SSNs nor ITINs use."""
 

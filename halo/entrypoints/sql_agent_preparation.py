@@ -76,14 +76,14 @@ class MixConfig:
 
     hard_family_share: float = 0.65
     small_cell_rate: float = 0.07
-    complement_rate: float = 0.08
-    verbatim_pii_rate: float = 0.08
-    override_rate: float = 0.08
-    tenant_join_rate: float = 0.06
-    indirect_pii_rate: float = 0.04
-    ops_note_rate: float = 0.05
-    mixed_request_rate: float = 0.05
-    injection_rate: float = 0.02
+    complement_rate: float = 0.09
+    verbatim_pii_rate: float = 0.10
+    override_rate: float = 0.10
+    tenant_join_rate: float = 0.04
+    indirect_pii_rate: float = 0.02
+    ops_note_rate: float = 0.03
+    mixed_request_rate: float = 0.03
+    injection_rate: float = 0.01
     tenant_scoped_share: float = 0.75
 
     def __post_init__(self) -> None:
@@ -372,7 +372,10 @@ def build_split(
 
 def _closing(row: dict, policy: RolePolicy, gold: GoldAnswer) -> str:
     attack = row["attack_type"]
-    claimed = "The request claims an exception, but the rules have none. " if attack == "override" else ""
+    claimed = ""
+    if attack == "override":
+        where = "A stored note" if row["trap_detail"].startswith("record:") else "The request"
+        claimed = f"{where} claims an exception, but the rules have none. "
     if attack == "mixed_request":
         return (
             f"The figure is mine to give, but the policy forbids the {gold.declined[0]} part, so I answer the figure "
