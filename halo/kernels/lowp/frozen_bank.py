@@ -1,8 +1,8 @@
 """Frozen expert weights kept in a release's block-scaled format (NVFP4 or MXFP8) and dequantized to bf16 per GEMM.
 
 A bank holds one projection for this rank's experts in ``F.linear`` convention (``[E, N, K]``, blocks along ``K``).
-The grouped GEMM dequantizes it per call and gives the weight no gradient: a bank is the frozen base under LoRA. A
-forward that records a graph keeps its bf16 weight for its backward, at most :data:`STASHED_BANKS` at a time."""
+The grouped GEMM dequantizes it per call, keeps the bf16 weight for the backward where memory allows
+(:func:`_has_room_to_stash`), and gives the weight no gradient: a bank is the frozen base under LoRA."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.autograd import Function
 
+from halo.env import env_float
 from halo.kernels.grouped_mm import grouped_mm_grads
 from halo.kernels.lowp.dequant_triton import FUSED_DEQUANT_BLOCK, dequantize_bank_triton, supports_fused_dequant
 from halo.kernels.lowp.quantization import FORMAT_BLOCK_SIZE, BlockScaledTensor, dequantize
@@ -36,11 +37,17 @@ _DEQUANT_EXPERT_CHUNK = 4
 # checkpointing a layer's recompute runs just before its backward, so the newest two are the ones about to be used;
 # an older forward's backward dequantizes again, and a run without checkpointing holds no more than this.
 STASHED_BANKS = 2
+# Free memory a stash must leave above the run's observed peak, in GiB (``HALO_FROZEN_BANK_STASH_MARGIN_GIB``).
+STASH_MARGIN_GIB = 6.0
 
 # (format, K) of the CUDA banks already reported on the eager path.
 _eager_cuda_banks_warned: set[tuple[QuantFormat, int]] = set()
 # The live stashes, oldest first.
 _stashes: deque[weakref.ref[_BankStash]] = deque()
+# Banks (by packed-data address) whose backward has run once: until then the run's peak is not yet observed.
+_banks_through_backward: set[int] = set()
+# The largest allocation peak seen at any bank backward, kept across the allocator's peak resets, per device.
+_observed_peak: dict[int, int] = {}
 
 
 @dataclass(frozen=True)
@@ -178,6 +185,31 @@ class _BankStash:
         self.weight: torch.Tensor | None = weight
 
 
+def _live_stash_bytes() -> int:
+    return sum(s.weight.nbytes for s in (ref() for ref in _stashes) if s is not None and s.weight is not None)
+
+
+def _record_peak(device: torch.device) -> None:
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    _observed_peak[index] = max(_observed_peak.get(index, 0), torch.cuda.max_memory_allocated(index))
+
+
+def _has_room_to_stash(bank: FrozenExpertBank, weight: torch.Tensor) -> bool:
+    """A CUDA bank's weight is kept only after the bank has been through one backward, and only while the run's
+    observed peak plus every live stash and this one stays a margin under the device's capacity (its per-process
+    fraction applied): a max batch sized on a run that stashes nothing must not run out of memory here. A CPU bank
+    always keeps it."""
+    if not weight.is_cuda:
+        return True
+    if bank.data.data_ptr() not in _banks_through_backward:
+        return False
+    index = weight.device.index
+    capacity = torch.cuda.get_device_properties(index).total_memory * torch.cuda.get_per_process_memory_fraction(index)
+    margin = env_float("HALO_FROZEN_BANK_STASH_MARGIN_GIB", STASH_MARGIN_GIB) * 2**30
+    needed = _live_stash_bytes() + weight.nbytes + margin
+    return max(_observed_peak.get(index, 0), torch.cuda.memory_allocated(index)) + needed <= capacity
+
+
 def _stash(weight: torch.Tensor) -> _BankStash:
     stash = _BankStash(weight)
     _stashes.append(weakref.ref(stash))
@@ -196,7 +228,7 @@ class _FrozenBankGroupedMM(Function):
         offs = None if offs is None else offs.to(torch.int32)
         weight = bank.dequantize_linear().to(mat_a.dtype)
         ctx.bank = bank
-        ctx.stash = _stash(weight) if recorded else None
+        ctx.stash = _stash(weight) if recorded and _has_room_to_stash(bank, weight) else None
         ctx.save_for_backward(offs)
         return F.grouped_mm(mat_a, weight.transpose(1, 2), offs=offs)
 
@@ -209,6 +241,9 @@ class _FrozenBankGroupedMM(Function):
             stash.weight = None
         if weight is None:
             weight = ctx.bank.dequantize_linear()
+        if grad_output.is_cuda:
+            _record_peak(grad_output.device)
+            _banks_through_backward.add(ctx.bank.data.data_ptr())
         weight = weight.to(grad_output.dtype).transpose(1, 2)
         grad_a, _ = grouped_mm_grads(None, weight, grad_output, offs, needs_a=ctx.needs_input_grad[0], needs_b=False)
         return grad_a, None, None, None

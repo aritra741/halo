@@ -125,6 +125,8 @@ The native path requires the `deep_gemm` wheel, built into the **Blackwell** ima
 
 A forward that records a graph keeps its bf16 weight for its backward, at most `STASHED_BANKS` (two: one layer's gate/up and down) at a time, the newest evicting the oldest. Under reentrant checkpointing a layer's recompute runs just before its backward, so the backward reuses the recompute's weight: a bank dequantizes twice per micro-batch (the no-grad forward and the recompute) instead of three times, at the cost of one layer's bf16 banks held through its backward. A backward whose weight was evicted, a second backward, or a run without checkpointing dequantizes again; the gradients are bitwise the same either way.
 
+On CUDA a bank keeps its weight only after it has been through one backward, and only while the largest allocation peak seen at any bank backward, plus every live stash and this one, stays `HALO_FROZEN_BANK_STASH_MARGIN_GIB` under the device's capacity (its per-process fraction applied). The first step therefore runs at the stash-free peak, and a batch sized on a run that stashes nothing does not run out of memory: the stash is declined and the backward dequantizes again. `tests/gpu/kernels/test_frozen_bank_stash_guard.py` caps the process between the stash-free and stash-forced peaks, where a forced stash runs out of memory and the guarded run does not.
+
 **Requirements**, enforced at config time:
 
 - `expert_parallel_size` ≥ 2 and `expert_tensor_parallel_size: 1`. A bank is sliced on the expert axis only, so every expert-TP rank would hold the full FFN width.
