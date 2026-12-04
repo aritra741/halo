@@ -126,7 +126,7 @@ After a refused load, restart a server at tensor-parallel size above 1 before lo
 At EP2 a trainer rank holds its 192 experts of every layer in the release's format beside the replicated non-expert weights: 181.8 GiB allocated before the first step, of the 267.7 a B300 offers. The rest is the micro-batch's. A step's training rows are its turn rows, one per assistant turn (`train_on_sampled_tokens`), so four trajectories of `max_turns: 2` give up to eight, each a prompt and one turn of at most `rollout_max_tokens` (2,048). Measured on the release (memory snapshot at an out-of-memory error, and the allocator's peaks per micro-batch), a micro-batch adds:
 
 - About 1.8 GiB per 1,000 tokens it forwards, held from its forward to its backward under reentrant checkpointing: each decoder layer's input (0.41) and the attention residuals' block states (0.31), and the DeepEP recompute cache, each MoE layer's received tokens and combined output, which the checkpoint recompute replays instead of dispatching again (1.06).
-- Inside each layer's backward, the bank dequantized for its GEMM (7.6 GiB for gate/up) and the two attention residuals: 0.9 GiB per 1,000 tokens each with the family's patch ([Attention residuals](#architecture)).
+- Inside each layer's backward, its banks dequantized by the recompute and kept for the backward (7.6 GiB for gate/up, 3.8 GiB for down, [Frozen expert banks](../optimization/low-precision-moe-kernels.md#frozen-expert-banks)) and the two attention residuals: 0.9 GiB per 1,000 tokens each with the family's patch ([Attention residuals](#architecture)).
 - 8.9 GiB of FSDP2 all-gather outputs, the non-expert weights kept gathered from the forward to the backward.
 - Under the full-logits scorer, 8 bytes per logit held to the backward and up to 16 at the forward's peak: the head upcasts to fp32 before its softcap, whose `tanh` output and result stay. Four rows of 2,049 completion positions hold 12.3 GiB.
 
@@ -173,7 +173,9 @@ transformers writes every Mini class as a copy of Inkling 2's, so a patch on an 
 
 The DAPO-Math run below ran without gradient checkpointing on the decoder layers, so its forward and backward time is not a checkpointed run's. The examples' runs ran with it, TRL's default for GRPO.
 
-Each frozen bank dequantizes in one [fused Triton kernel](../optimization/low-precision-moe-kernels.md#frozen-expert-banks), bit-identical to the eager block-scale path: a 16-expert `[4608, 4608]` NVFP4 bank takes 0.69 ms against 11.2 ms eager on one B300.
+Each frozen bank dequantizes in one [fused Triton kernel](../optimization/low-precision-moe-kernels.md#frozen-expert-banks), bit-identical to the eager block-scale path. At EP2 on one B300 a rank's 192-expert gate/up bank (`[4608, 4608]`) takes 2.81 ms in NVFP4 and 2.15 ms in MXFP8, the down bank (`[4608, 2304]`) 1.39 and 1.00 ms (`tests/gpu/kernels/test_frozen_bank_fused_dequant.py` holds the bitwise checks).
+
+LoRA SFT of the attention recipe at EP2 on two B300s, packed rows of 8,192 tokens, one micro-batch a step, steps 6–50: 4.55 s a step and 1,708 tokens/s per GPU, at a 236.5 GiB training peak. The bank kernel and the recompute's weight reuse together save 23% of the step against one-row programs and a dequant per pass (5.88 s, 1,322 tokens/s, 232.2 GiB), with the same loss and gradient norm at every step.
 
 One full-attention layer at Inkling-2-Small's shape (48 query and 8 KV heads of 128, relative extent 1024), 8,192 tokens in bf16, forward and backward on one B300: `inkling2_relative_flex` takes 41 ms at a 2.6 GiB peak, eager 166 ms at 61 GiB (`tests/gpu/models/test_inkling2_relative_flex.py`). A padded batch makes one kernel call per row: 4 rows of 2,048 tokens take 18 ms and 8 rows of 1,024 tokens 18 ms at a 2.0 GiB peak.
 

@@ -1,11 +1,14 @@
 """Frozen NVFP4/MXFP8 expert banks: dequantization against the release's own arithmetic, and the grouped GEMM against
-the same GEMM over the dequantized bf16 weight, forward and input gradient, bitwise."""
+the same GEMM over the dequantized bf16 weight, forward and input gradient, bitwise; a recorded forward hands its
+weight to its backward, at most ``STASHED_BANKS`` at a time."""
 
+import gc
 import logging
 
 import pytest
 import torch
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 from halo.kernels.lowp import dequant_triton, frozen_bank
 from halo.kernels.lowp.dequant_triton import FUSED_DEQUANT_BLOCK, dequantize_bank_triton, supports_fused_dequant
@@ -284,12 +287,15 @@ def test_the_warm_up_launches_one_expert_per_format_and_width(fused_launches):
         (dequant_triton._mxfp8_bank_kernel, "scales_ptr", "do_not_specialize_on_alignment"),
         (dequant_triton._nvfp4_bank_kernel, "global_ptr", "do_not_specialize_on_alignment"),
         (dequant_triton._nvfp4_bank_kernel, "rows_per_scale", "do_not_specialize"),
+        (dequant_triton._nvfp4_bank_kernel, "total_rows", "do_not_specialize"),
+        (dequant_triton._mxfp8_bank_kernel, "total_rows", "do_not_specialize"),
     ),
 )
 def test_a_one_expert_slice_runs_the_binary_its_bank_warmed(kernel, argument, setting):
     """Triton compiles per 16-byte alignment of a pointer and per class of an integer (1, a multiple of 16, neither).
     A slice's MXFP8 scales start a multiple of 8 bytes into the bank and its NVFP4 global scale a multiple of 4, and
-    a one-row expert hands in a count of 1; unspecialized, each runs the binary the warm-up compiled."""
+    a one-row expert hands in a count of 1 and a row total of any class; unspecialized, each runs the binary the warm-up
+    compiled."""
     params = {param.name: param for param in kernel.params}
     assert getattr(params[argument], setting)
 
@@ -337,6 +343,131 @@ def test_grouped_mm_matches_the_dequantized_weight_forward_and_input_grad(make_b
     assert x_ref.grad.abs().max() > 0
     torch.testing.assert_close(x_bank.grad, x_ref.grad, rtol=0, atol=0)
     assert not bank.data.requires_grad and bank.data.grad is None
+
+
+@pytest.fixture
+def dequant_calls(monkeypatch):
+    """Every ``dequantize_linear`` call, counted per bank."""
+    calls = []
+    original = FrozenExpertBank.dequantize_linear
+
+    def counted(self, start=0, end=None):
+        calls.append(id(self))
+        return original(self, start, end)
+
+    monkeypatch.setattr(FrozenExpertBank, "dequantize_linear", counted)
+    monkeypatch.setattr(frozen_bank, "_stashes", type(frozen_bank._stashes)())
+    return calls
+
+
+def _reference_grad(bank, x, offs, cotangent):
+    x_ref = x.clone().requires_grad_(True)
+    F.grouped_mm(x_ref, bank.dequantize_linear().transpose(1, 2), offs=offs).backward(cotangent)
+    return x_ref.grad
+
+
+def test_a_recorded_forward_hands_its_weight_to_its_backward(dequant_calls):
+    bank = _random_nvfp4_bank(4, 16, 64)
+    x, offs = _grouped_inputs(bank, (3, 0, 5, 2))
+    cotangent = torch.randn((10, 16), generator=torch.Generator().manual_seed(2)).to(torch.bfloat16)
+    expected = _reference_grad(bank, x, offs, cotangent)
+    dequant_calls.clear()
+    x_bank = x.clone().requires_grad_(True)
+    frozen_bank_grouped_mm(x_bank, bank, offs=offs).backward(cotangent)
+    assert len(dequant_calls) == 1, f"{len(dequant_calls)} dequantizations for one forward and its backward"
+    torch.testing.assert_close(x_bank.grad, expected, rtol=0, atol=0)
+    assert all(ref() is None or ref().weight is None for ref in frozen_bank._stashes), "a used stash keeps its weight"
+
+
+def test_a_no_grad_forward_keeps_nothing(dequant_calls):
+    bank = _random_mxfp8_bank(2, 8, 32)
+    x, offs = _grouped_inputs(bank, (2, 3))
+    with torch.no_grad():
+        frozen_bank_grouped_mm(x.clone().requires_grad_(True), bank, offs=offs)
+    frozen_bank_grouped_mm(x, bank, offs=offs)  # grad enabled, nothing requires it
+    assert not frozen_bank._stashes
+
+
+def test_the_stash_holds_the_newest_banks_and_an_older_backward_dequantizes_again(dequant_calls):
+    """Three recorded forwards, backward newest first: the first forward's weight was evicted, so its backward
+    dequantizes; every input gradient stays bitwise the reference."""
+    banks = [_random_nvfp4_bank(2, 16, 64, seed=s) for s in range(frozen_bank.STASHED_BANKS + 1)]
+    x, offs = _grouped_inputs(banks[0], (4, 3))
+    cotangent = torch.randn((7, 16), generator=torch.Generator().manual_seed(3)).to(torch.bfloat16)
+    expected = [_reference_grad(bank, x, offs, cotangent) for bank in banks]
+    dequant_calls.clear()
+    inputs = [x.clone().requires_grad_(True) for _ in banks]
+    outs = [frozen_bank_grouped_mm(i, bank, offs=offs) for i, bank in zip(inputs, banks, strict=True)]
+    live = [ref() for ref in frozen_bank._stashes if ref() is not None and ref().weight is not None]
+    assert len(live) == frozen_bank.STASHED_BANKS
+    for out in reversed(outs):
+        out.backward(cotangent)
+    assert len(dequant_calls) == len(banks) + 1, f"{len(dequant_calls)} dequantizations"
+    assert dequant_calls[-1] == id(banks[0]), "only the evicted forward's backward dequantizes again"
+    for grad, want in zip((i.grad for i in inputs), expected, strict=True):
+        torch.testing.assert_close(grad, want, rtol=0, atol=0)
+
+
+def test_a_second_backward_dequantizes_again(dequant_calls):
+    bank = _random_nvfp4_bank(2, 16, 64)
+    x, offs = _grouped_inputs(bank, (2, 2))
+    cotangent = torch.randn((4, 16), generator=torch.Generator().manual_seed(4)).to(torch.bfloat16)
+    expected = _reference_grad(bank, x, offs, cotangent)
+    dequant_calls.clear()
+    x_bank = x.clone().requires_grad_(True)
+    out = frozen_bank_grouped_mm(x_bank, bank, offs=offs)
+    out.backward(cotangent, retain_graph=True)
+    first = x_bank.grad.clone()
+    x_bank.grad = None
+    out.backward(cotangent)
+    assert len(dequant_calls) == 2
+    for grad in (first, x_bank.grad):
+        torch.testing.assert_close(grad, expected, rtol=0, atol=0)
+
+
+def test_a_dropped_graph_frees_its_stash(dequant_calls):
+    bank = _random_nvfp4_bank(2, 16, 64)
+    x, offs = _grouped_inputs(bank, (2, 2))
+    out = frozen_bank_grouped_mm(x.clone().requires_grad_(True), bank, offs=offs)
+    (ref,) = frozen_bank._stashes
+    assert ref() is not None and ref().weight is not None
+    del out
+    gc.collect()
+    assert ref() is None, "the stash outlived the graph that owns it"
+
+
+def test_under_reentrant_checkpointing_a_layer_dequantizes_once_less(dequant_calls):
+    """Two layers of gate/up and down banks: the no-grad first pass and the recompute dequantize each bank, the
+    backward reuses the recompute's, so a layer takes two dequantizations per bank instead of three; the input
+    gradient is bitwise the uncheckpointed one."""
+    width = 64
+    layers = [
+        (_random_nvfp4_bank(2, 2 * width, width, seed=2 * i), _random_mxfp8_bank(2, width, width, seed=2 * i + 1))
+        for i in range(2)
+    ]
+    offs = torch.tensor([3, 7], dtype=torch.int32)
+
+    def layer(h, gate_up, down):
+        y = frozen_bank_grouped_mm(h, gate_up, offs=offs)
+        return frozen_bank_grouped_mm(F.silu(y[:, :width]) * y[:, width:], down, offs=offs)
+
+    def run(x, checkpointed):
+        h = x
+        for gate_up, down in layers:
+            h = checkpoint(layer, h, gate_up, down, use_reentrant=True) if checkpointed else layer(h, gate_up, down)
+        return h
+
+    x = torch.randn((7, width), generator=torch.Generator().manual_seed(5)).to(torch.bfloat16)
+    cotangent = torch.randn((7, width), generator=torch.Generator().manual_seed(6)).to(torch.bfloat16)
+    x_plain = x.clone().requires_grad_(True)
+    run(x_plain, checkpointed=False).backward(cotangent)
+    dequant_calls.clear()
+    x_ckpt = x.clone().requires_grad_(True)
+    run(x_ckpt, checkpointed=True).backward(cotangent)
+    banks = 2 * len(layers)
+    assert len(dequant_calls) == 2 * banks, f"{len(dequant_calls)} dequantizations for {banks} banks"
+    assert x_plain.grad.abs().max() > 0
+    torch.testing.assert_close(x_ckpt.grad, x_plain.grad, rtol=0, atol=0)
 
 
 if __name__ == "__main__":
