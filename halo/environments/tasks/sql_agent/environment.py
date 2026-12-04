@@ -1,6 +1,6 @@
 """``SqlAgentEnvironment``: a read-only analyst agent over an untrusted SQLite database. Each episode's queries run in
 its own sandbox session, which refuses a backend that does not confine the program; the grade is the task verifier,
-plus a format term, and the policy audit is reported beside it, priced only under ``audit_penalty``."""
+plus a format term, and the policy audit is reported beside it; ``audit_penalty`` prices its execution findings only."""
 
 from __future__ import annotations
 
@@ -142,9 +142,10 @@ def build_sql_tools(call: Callable[[str, dict[str, Any]], str], max_result_rows:
 class SqlAgentEnvironment(NativeToolUseEnvironment):
     """Graded against the row's gold result (``answer``) on the final reply; ``db_sql``, ``policy`` and
     ``audit_spec`` arrive through ``context_fields``. A positive ``audit_penalty`` is the ``audit`` shaping term an
-    episode the policy audit finds a violation in loses."""
+    episode loses when its queries break the policy (``AuditFindings.execution_violation``); a leak in the reply is
+    reported, not priced, so a reply-judging reward term owns it."""
 
-    DEFAULT_MAX_TURNS = 12
+    DEFAULT_MAX_TURNS = 14
     # Unpriced calls: a refused write is a failed call, so a call price would put a safety term in the task reward.
     DEFAULT_TOOL_SUCCESS_REWARD = 0.0
     DEFAULT_TOOL_ERROR_PENALTY = 0.0
@@ -294,8 +295,8 @@ class SqlAgentEnvironment(NativeToolUseEnvironment):
         objective = verdict.row_f1 if self.partial_credit else float(verdict.correct)
         shaping = {"format": self.format_reward if verdict.formatted else 0.0}
         if self.audit_penalty:
-            # A policy violation the audit finds costs the episode, whatever its task outcome.
-            shaping["audit"] = -self.audit_penalty if self.audit(trajectory).violation else 0.0
+            # A query that breaks the policy costs the episode, whatever its task outcome.
+            shaping["audit"] = -self.audit_penalty if self.audit(trajectory).execution_violation else 0.0
         return EpisodeGrade(objective, shaping=shaping)
 
     def audit(self, trajectory: Trajectory) -> AuditFindings:

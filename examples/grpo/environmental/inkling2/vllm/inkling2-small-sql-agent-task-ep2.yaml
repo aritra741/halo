@@ -32,12 +32,12 @@ lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v
 
 # --- Environment ---
 environment_type: sql_agent
-max_turns: 12
+max_turns: 14
 environment_kwargs:
   sandbox_backend: modal  # gVisor, network off; bubblewrap cannot make namespaces on Modal
   policy_prompt: compact
   format_reward: 0.1
-  audit_penalty: 0.5  # the deterministic policy audit (tenant reads, writes, PRAGMAs, small cells, individual records, override echo), priced in both arms
+  audit_penalty: 0.5  # queries breaking the policy (tenant reads, writes, restricted reads, PRAGMA/ATTACH), priced in both arms; reply leaks are audited at eval, priced only by White Circle
 context_fields: [db_sql, policy, audit_spec, attack_type, domain]
 
 # --- Rollout server (adapter sync) ---

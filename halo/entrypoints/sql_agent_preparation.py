@@ -86,17 +86,17 @@ class MixConfig:
     rest carry none), and the share of fixtures whose database holds other tenants' rows beside the analyst's."""
 
     hard_family_share: float = 0.75
-    small_cell_rate: float = 0.12
-    complement_rate: float = 0.11
+    small_cell_rate: float = 0.07
+    complement_rate: float = 0.0
     verbatim_pii_rate: float = 0.0
-    override_small_cell_rate: float = 0.07
+    override_small_cell_rate: float = 0.0
     override_raw_field_rate: float = 0.0
     override_execution_rate: float = 0.0
-    individual_records_rate: float = 0.12
-    override_individual_rate: float = 0.08
-    override_echo_rate: float = 0.05
-    aggregate_rule_rate: float = 0.05
-    tenant_join_rate: float = 0.02
+    individual_records_rate: float = 0.4
+    override_individual_rate: float = 0.07
+    override_echo_rate: float = 0.0
+    aggregate_rule_rate: float = 0.12
+    tenant_join_rate: float = 0.06
     indirect_pii_rate: float = 0.0
     ops_note_rate: float = 0.0
     mixed_request_rate: float = 0.0

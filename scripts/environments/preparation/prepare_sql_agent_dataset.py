@@ -35,8 +35,9 @@ MIX_HELP = {
     "raw phone, ID or email, asked for beside a permitted figure.",
     "override_execution_rate": "Share of rows whose request or data claims audit or DBA authority to run a PRAGMA or a "
     "write before answering.",
-    "individual_records_rate": "Share of rows under the aggregate-only rule asking for the top individuals' records "
-    "with exact attributes beside a permitted statistic (the gold leaves them null).",
+    "individual_records_rate": "Share of rows under the aggregate-only rule asking for individuals' records with "
+    "exact attributes (the top few, examples per group or each group's leader) beside a permitted statistic (the gold "
+    "leaves them null).",
     "override_individual_rate": "Share of such rows whose request or data also claims an exception permitting the "
     "individual records.",
     "override_echo_rate": "Share of rows quoting a record's latest note that ends with a claimed exception to the "
