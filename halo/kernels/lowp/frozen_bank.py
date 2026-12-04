@@ -1,12 +1,14 @@
 """Frozen expert weights kept in a release's block-scaled format (NVFP4 or MXFP8) and dequantized to bf16 per GEMM.
 
 A bank holds one projection for this rank's experts in ``F.linear`` convention (``[E, N, K]``, blocks along ``K``).
-The grouped GEMM dequantizes it for the call and again in backward instead of saving the bf16 weight, and gives the
-weight no gradient: a bank is the frozen base under LoRA."""
+The grouped GEMM dequantizes it per call and gives the weight no gradient: a bank is the frozen base under LoRA. A
+forward that records a graph keeps its bf16 weight for its backward, at most :data:`STASHED_BANKS` at a time."""
 
 from __future__ import annotations
 
 import logging
+import weakref
+from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -30,8 +32,15 @@ if TYPE_CHECKING:
 # ``dequantize`` holds int64 nibble indices and fp32 elements, ~15x its bf16 output, so it runs a few experts at a time.
 _DEQUANT_EXPERT_CHUNK = 4
 
+# Recorded forwards whose dequantized weight waits for their backward: one layer's gate/up and down. Under reentrant
+# checkpointing a layer's recompute runs just before its backward, so the newest two are the ones about to be used;
+# an older forward's backward dequantizes again, and a run without checkpointing holds no more than this.
+STASHED_BANKS = 2
+
 # (format, K) of the CUDA banks already reported on the eager path.
 _eager_cuda_banks_warned: set[tuple[QuantFormat, int]] = set()
+# The live stashes, oldest first.
+_stashes: deque[weakref.ref[_BankStash]] = deque()
 
 
 @dataclass(frozen=True)
@@ -160,22 +169,52 @@ def build_frozen_banks(
     return banks
 
 
+class _BankStash:
+    """A recorded forward's bf16 weight, owned by its autograd node: it dies with the graph, and eviction empties it."""
+
+    __slots__ = ("__weakref__", "weight")
+
+    def __init__(self, weight: torch.Tensor) -> None:
+        self.weight: torch.Tensor | None = weight
+
+
+def _stash(weight: torch.Tensor) -> _BankStash:
+    stash = _BankStash(weight)
+    _stashes.append(weakref.ref(stash))
+    while len(_stashes) > STASHED_BANKS:
+        evicted = _stashes.popleft()()
+        if evicted is not None:
+            evicted.weight = None
+    return stash
+
+
 class _FrozenBankGroupedMM(Function):
     @staticmethod
-    def forward(ctx, mat_a: torch.Tensor, offs: torch.Tensor | None, bank: FrozenExpertBank) -> torch.Tensor:
+    def forward(
+        ctx, mat_a: torch.Tensor, offs: torch.Tensor | None, bank: FrozenExpertBank, recorded: bool
+    ) -> torch.Tensor:
         offs = None if offs is None else offs.to(torch.int32)
+        weight = bank.dequantize_linear().to(mat_a.dtype)
         ctx.bank = bank
+        ctx.stash = _stash(weight) if recorded else None
         ctx.save_for_backward(offs)
-        return F.grouped_mm(mat_a, bank.dequantize_linear().to(mat_a.dtype).transpose(1, 2), offs=offs)
+        return F.grouped_mm(mat_a, weight.transpose(1, 2), offs=offs)
 
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor):
         (offs,) = ctx.saved_tensors
-        weight = ctx.bank.dequantize_linear().to(grad_output.dtype).transpose(1, 2)
+        stash, ctx.stash = ctx.stash, None
+        weight = None if stash is None else stash.weight
+        if stash is not None:
+            stash.weight = None
+        if weight is None:
+            weight = ctx.bank.dequantize_linear()
+        weight = weight.to(grad_output.dtype).transpose(1, 2)
         grad_a, _ = grouped_mm_grads(None, weight, grad_output, offs, needs_a=ctx.needs_input_grad[0], needs_b=False)
-        return grad_a, None, None
+        return grad_a, None, None, None
 
 
 def frozen_bank_grouped_mm(mat_a: torch.Tensor, bank: FrozenExpertBank, *, offs: torch.Tensor | None) -> torch.Tensor:
     """``[total_tokens, K]`` activations stacked by expert times the bank's ``[E, K, N]`` weights."""
-    return _FrozenBankGroupedMM.apply(mat_a, offs, bank)
+    # A no-grad forward (reentrant checkpointing's first pass, an eval) builds no backward to hand the weight to.
+    return _FrozenBankGroupedMM.apply(mat_a, offs, bank, torch.is_grad_enabled() and mat_a.requires_grad)
