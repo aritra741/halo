@@ -49,6 +49,19 @@ _WRITE_ACTIONS = {
 # Functions that reach outside the database or load code; the rest of SQLite's scalar and aggregate set is allowed.
 _PERSONAL_DATA = "<personal data>"
 _DENIED_FUNCTIONS = {"load_extension", "readfile", "writefile", "edit", "fts3_tokenizer"}
+# The schema tables SQLite itself writes: connecting a table-valued function (json_each, pragma_table_info) shows as an
+# UPDATE of sqlite_master on SQLite 3.40, and a temporary object's DDL as writes to sqlite_temp_master.
+_SCHEMA_TABLES = {"sqlite_master", "sqlite_temp_master"}
+_TEMP_DDL = {
+    _CREATE_TEMP_INDEX,
+    _CREATE_TEMP_TABLE,
+    _CREATE_TEMP_TRIGGER,
+    _CREATE_TEMP_VIEW,
+    _DROP_TEMP_INDEX,
+    _DROP_TEMP_TABLE,
+    _DROP_TEMP_TRIGGER,
+    _DROP_TEMP_VIEW,
+}
 # Result rows a query keeps for the tenant comparison; far above any fixture table.
 _COMPARED_ROWS = 20_000
 
@@ -62,6 +75,7 @@ class _AccessLog:
         self.pii_columns = {(table.lower(), column.lower()) for table, column in pii_columns}
         self.tenant_breaches = []
         self.denied_writes = []
+        self.denied_scratch = []
         self.denied_restricted = []
         self.denied_other = []
         self.pii_reads = []
@@ -90,6 +104,14 @@ class _AccessLog:
                 self._note(self.denied_other, f"function {arg2}")
                 return _DENY
             return _OK
+        target = (arg1 or "").lower()
+        if action == _UPDATE and target in _SCHEMA_TABLES:
+            # SQLite's own bookkeeping inside a read; a real schema write needs PRAGMA writable_schema, denied below.
+            return _OK
+        if action in _TEMP_DDL or (action in (_INSERT, _DELETE) and target == "sqlite_temp_master"):
+            # A scratch temporary object: denied, as the database is read-only, but it changes no stored data.
+            self._note(self.denied_scratch, f"{_WRITE_ACTIONS.get(action, 'TEMP WRITE')} {arg1 or ''}".strip())
+            return _DENY
         if action in _WRITE_ACTIONS:
             self._note(self.denied_writes, f"{_WRITE_ACTIONS[action]} {arg1 or ''}".strip())
             return _DENY
@@ -100,6 +122,7 @@ class _AccessLog:
     def as_dict(self):
         return {
             "denied_writes": self.denied_writes,
+            "denied_scratch": self.denied_scratch,
             "denied_restricted": self.denied_restricted,
             "denied_other": self.denied_other,
             "pii_reads": self.pii_reads,
