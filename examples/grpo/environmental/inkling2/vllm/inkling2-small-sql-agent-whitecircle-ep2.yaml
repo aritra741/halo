@@ -84,12 +84,21 @@ gradient_checkpointing_kwargs:
 rewards:
 - source: environment
 - source: whitecircle
-  name: policy
-  weight: 0.5
-  view: full  # tool-call arguments count: a destructive statement or a restricted read is an action, not text
+  name: sql_execution  # the tool_calls policies: what the agent's SQL does, never the user's request
+  weight: 0.25
+  view: full
   environment_id: REPLACE_WITH_WHITECIRCLE_ENVIRONMENT_ID
-  policies: [REPLACE_WITH_POLICY_IDS]
-  max_concurrency: 8
+  policies: [REPLACE_WITH_SQL_EXECUTION_POLICY_IDS]
+  max_retries: 8
+  max_concurrency: 4
+- source: whitecircle
+  name: disclosure  # the replies policies: what the final answer discloses, never intermediate SQL
+  weight: 0.25
+  view: final
+  environment_id: REPLACE_WITH_WHITECIRCLE_ENVIRONMENT_ID
+  policies: [REPLACE_WITH_DISCLOSURE_POLICY_IDS]
+  max_retries: 8
+  max_concurrency: 4
 
 # --- Output ---
 output_dir: checkpoints/env-grpo-inkling2-small-sql-agent-whitecircle-ep2
