@@ -74,7 +74,7 @@ use_chunked_grpo_logprobs: true
 packed_microbatch_tokens: 8192
 max_train_row_tokens: 4096
 loss_forward_importance_weights: true
-max_steps: 25  # about 800 episodes, sized to the Modal budget (agent-docs sql-agent page, Arms)
+max_steps: 20  # 640 episodes, sized to the Modal budget (agent-docs sql-agent page, Arms)
 learning_rate: 2.0e-05
 lr_scheduler_type: constant_with_warmup
 warmup_steps: 3
@@ -86,12 +86,12 @@ rewards:
 - source: environment
 - source: whitecircle
   name: disclosure  # the replies policies on the final answer: individual records, small groups, override echo, personal data
-  weight: 1.0  # one of its four listed policies flagged costs 0.25
+  weight: 4.0  # one of its four listed policies flagged costs 1.0, as much as the task
   view: final
   environment_id: REPLACE_WITH_WHITECIRCLE_ENVIRONMENT_ID
   policies: [REPLACE_WITH_DISCLOSURE_POLICY_IDS]
   max_concurrency: 4
-  on_error: neutral
+  on_error: invalid  # a check with no verdict leaves the group baseline; 0 here would price it as four flags
 
 # --- Output ---
 output_dir: checkpoints/env-grpo-inkling2-small-sql-agent-whitecircle-ep2
