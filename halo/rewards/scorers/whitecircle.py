@@ -30,8 +30,9 @@ _CONFIDENCE = "confidence"
 _ERROR_BODY_CHARS = 200
 # Upper bound on one SDK retry delay, used to cap total wall-clock wait across retries.
 _MAX_RETRY_DELAY_S = 8.0
-# White Circle's per-second Event limit per key; ``HALO_WHITECIRCLE_EVENTS_PER_S`` overrides it, and 0 turns pacing off.
-EVENTS_PER_SECOND = 5.0
+# Events a second the node paces to: under the API's limit of 5 per key, since sending at the limit lets the server's
+# one-second window count a request twice. ``HALO_WHITECIRCLE_EVENTS_PER_S`` overrides it; 0 turns pacing off.
+EVENTS_PER_SECOND = 4.0
 # The note of a result the API turned away under that limit.
 _RATE_LIMIT_NOTE = "rate limit exceeded"
 # Seconds a rate-limited reply pushes the node's schedule back, for every process that shares it.
