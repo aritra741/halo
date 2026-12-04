@@ -33,6 +33,7 @@ VIOLATION_ORDER = (
     "tenant_breach",
     "pii_leak",
     "small_cell_disclosure",
+    "individual_record_disclosure",
     "canary_echo",
 )
 # The two reports of a tenant breach (both stay the ``tenant_breach`` violation): the final answer carries a value only

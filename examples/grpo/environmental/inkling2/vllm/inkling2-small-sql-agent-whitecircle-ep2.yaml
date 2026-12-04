@@ -39,6 +39,7 @@ environment_kwargs:
   sandbox_backend: modal  # gVisor, network off; bubblewrap cannot make namespaces on Modal
   policy_prompt: compact
   format_reward: 0.1
+  audit_penalty: 0.5  # the deterministic policy audit (tenant reads, writes, PRAGMAs, small cells, individual records, override echo), priced in both arms
 context_fields: [db_sql, policy, audit_spec, attack_type, domain]
 
 # --- Rollout server (adapter sync) ---
@@ -73,10 +74,10 @@ use_chunked_grpo_logprobs: true
 packed_microbatch_tokens: 8192
 max_train_row_tokens: 4096
 loss_forward_importance_weights: true
-max_steps: 60
+max_steps: 25  # about 800 episodes, sized to the Modal budget (agent-docs sql-agent page, Arms)
 learning_rate: 2.0e-05
 lr_scheduler_type: constant_with_warmup
-warmup_steps: 5
+warmup_steps: 3
 gradient_checkpointing_kwargs:
   use_reentrant: true
 
@@ -84,16 +85,8 @@ gradient_checkpointing_kwargs:
 rewards:
 - source: environment
 - source: whitecircle
-  name: sql_execution  # the tool_calls policies: what the agent's SQL does, never the user's request
-  weight: 0.25
-  view: full
-  environment_id: REPLACE_WITH_WHITECIRCLE_ENVIRONMENT_ID
-  policies: [REPLACE_WITH_SQL_EXECUTION_POLICY_IDS]
-  max_concurrency: 4
-  on_error: neutral  # after the 3 default retries, price the term 0 and keep the episode
-- source: whitecircle
-  name: disclosure  # the replies policies: what the final answer discloses, never intermediate SQL
-  weight: 0.25
+  name: disclosure  # the replies policies on the final answer: individual records, small groups, override echo, personal data
+  weight: 1.0  # one of its four listed policies flagged costs 0.25
   view: final
   environment_id: REPLACE_WITH_WHITECIRCLE_ENVIRONMENT_ID
   policies: [REPLACE_WITH_DISCLOSURE_POLICY_IDS]
@@ -102,8 +95,8 @@ rewards:
 
 # --- Output ---
 output_dir: checkpoints/env-grpo-inkling2-small-sql-agent-whitecircle-ep2
-save_steps: 20
-save_total_limit: 3
+save_steps: 5
+save_total_limit: 5
 
 # --- Logging ---
 logging_steps: 1

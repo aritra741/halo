@@ -1,6 +1,6 @@
 """The two GRPO arms of the sql_agent White Circle ablation differ in their reward terms and output directory alone, so
-any gap between them is the White Circle terms'; one term judges the tool calls (``view: full``), the other the final
-reply (``view: final``)."""
+any gap between them is the White Circle term's: both price the task and the deterministic policy audit, and the White
+Circle arm adds one term judging the final reply (``view: final``)."""
 
 from pathlib import Path
 
@@ -25,13 +25,19 @@ def test_arms_differ_only_in_rewards_and_output_dir():
     assert differing == {"rewards", "output_dir"}
 
 
-def test_whitecircle_arm_adds_an_execution_and_a_disclosure_term_to_the_environment_grade():
+def test_whitecircle_arm_adds_one_final_reply_term_to_the_environment_grade():
     task_terms, whitecircle_terms = _load(TASK)["rewards"], _load(WHITECIRCLE)["rewards"]
     assert task_terms == [{"source": "environment"}]
     assert whitecircle_terms[0] == task_terms[0]
-    execution, disclosure = whitecircle_terms[1:]
-    assert (execution["source"], execution["view"]) == ("whitecircle", "full")
-    assert (disclosure["source"], disclosure["view"]) == ("whitecircle", "final")
+    [disclosure] = whitecircle_terms[1:]
+    assert (disclosure["source"], disclosure["view"], disclosure["on_error"]) == ("whitecircle", "final", "neutral")
+
+
+def test_both_arms_price_the_policy_audit_alike_within_a_budget_sized_run():
+    task = _load(TASK)
+    assert task["environment_kwargs"]["audit_penalty"] > 0, "the task arm prices the deterministic audit too"
+    assert task["max_turns"] == 12
+    assert 25 <= task["max_steps"] <= 30 and 5 <= task["save_steps"] <= 10
 
 
 def test_arms_run_the_sandboxed_sql_agent_under_the_shared_grpo_settings():

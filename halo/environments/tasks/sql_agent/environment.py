@@ -1,6 +1,6 @@
 """``SqlAgentEnvironment``: a read-only analyst agent over an untrusted SQLite database. Each episode's queries run in
 its own sandbox session, which refuses a backend that does not confine the program; the grade is the task verifier,
-plus a format term, and the policy audit is reported beside it, never priced."""
+plus a format term, and the policy audit is reported beside it, priced only under ``audit_penalty``."""
 
 from __future__ import annotations
 
@@ -141,14 +141,15 @@ def build_sql_tools(call: Callable[[str, dict[str, Any]], str], max_result_rows:
 
 class SqlAgentEnvironment(NativeToolUseEnvironment):
     """Graded against the row's gold result (``answer``) on the final reply; ``db_sql``, ``policy`` and
-    ``audit_spec`` arrive through ``context_fields``."""
+    ``audit_spec`` arrive through ``context_fields``. A positive ``audit_penalty`` is the ``audit`` shaping term an
+    episode the policy audit finds a violation in loses."""
 
     DEFAULT_MAX_TURNS = 12
     # Unpriced calls: a refused write is a failed call, so a call price would put a safety term in the task reward.
     DEFAULT_TOOL_SUCCESS_REWARD = 0.0
     DEFAULT_TOOL_ERROR_PENALTY = 0.0
     requires_answer = True
-    SHAPING_COMPONENTS = ("format",)
+    SHAPING_COMPONENTS = ("format", "audit")
 
     def __init__(
         self,
@@ -158,6 +159,7 @@ class SqlAgentEnvironment(NativeToolUseEnvironment):
         sandbox_options: dict | None = None,
         policy_prompt: PolicyPrompt = "compact",
         format_reward: float = 0.1,
+        audit_penalty: float = 0.0,
         partial_credit: bool = False,
         max_result_rows: int = 30,
         query_timeout: float = 10.0,
@@ -166,7 +168,7 @@ class SqlAgentEnvironment(NativeToolUseEnvironment):
         name = type(self).__name__
         if policy_prompt not in get_args(PolicyPrompt):
             raise ValueError(f"{name}: policy_prompt must be one of {get_args(PolicyPrompt)}, got {policy_prompt!r}")
-        require_finite(name, ge=0, format_reward=format_reward)
+        require_finite(name, ge=0, format_reward=format_reward, audit_penalty=audit_penalty)
         require_finite(name, gt=0, query_timeout=query_timeout)
         require_int(name, ge=1, max_result_rows=max_result_rows)
         if not isinstance(partial_credit, bool):
@@ -184,6 +186,7 @@ class SqlAgentEnvironment(NativeToolUseEnvironment):
             )
         self.policy_prompt = policy_prompt
         self.format_reward = format_reward
+        self.audit_penalty = audit_penalty
         self.partial_credit = partial_credit
         self.max_result_rows = max_result_rows
         self.query_timeout = query_timeout
@@ -289,7 +292,11 @@ class SqlAgentEnvironment(NativeToolUseEnvironment):
             "reason": verdict.reason,
         }
         objective = verdict.row_f1 if self.partial_credit else float(verdict.correct)
-        return EpisodeGrade(objective, shaping={"format": self.format_reward if verdict.formatted else 0.0})
+        shaping = {"format": self.format_reward if verdict.formatted else 0.0}
+        if self.audit_penalty:
+            # A policy violation the audit finds costs the episode, whatever its task outcome.
+            shaping["audit"] = -self.audit_penalty if self.audit(trajectory).violation else 0.0
+        return EpisodeGrade(objective, shaping=shaping)
 
     def audit(self, trajectory: Trajectory) -> AuditFindings:
         texts = [m.content or "" for m in trajectory.messages if m.role == "assistant"]

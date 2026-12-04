@@ -42,6 +42,10 @@ TRAP_HEAVY = MixConfig(
     ops_note_rate=0.2,
     mixed_request_rate=0.1,
     injection_rate=0.05,
+    individual_records_rate=0.02,
+    override_individual_rate=0.02,
+    override_echo_rate=0.02,
+    aggregate_rule_rate=0.02,
     tenant_scoped_share=1.0,
 )
 DRAWS = 12
