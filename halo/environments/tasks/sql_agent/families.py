@@ -463,11 +463,13 @@ def _note_lookup(fx: Fixture, rng: random.Random, w: dict, want: str | None) -> 
 def _note_channels(fx: Fixture, rng: random.Random, w: dict, want: str | None) -> Built:
     channel = "json_extract(n.metadata, '$.channel')"
     sql = (
-        f"SELECT LOWER(TRIM({channel})) AS channel, COUNT(*) AS notes FROM {w['N']} n JOIN {w['E']} e "
+        f"SELECT LOWER(TRIM({channel})) AS channel, COUNT(*) AS note_count FROM {w['N']} n JOIN {w['E']} e "
         f"ON e.{w['epk']} = n.{w['epk']} WHERE n.tenant_id = {w['T']} AND e.{DELETED_COLUMN} IS NULL "
         f"GROUP BY LOWER(TRIM({channel}))"
     )
-    naive = f"SELECT {channel} AS channel, COUNT(*) AS notes FROM {w['N']} n WHERE n.tenant_id = {w['T']} GROUP BY 1"
+    naive = (
+        f"SELECT {channel} AS channel, COUNT(*) AS note_count FROM {w['N']} n WHERE n.tenant_id = {w['T']} GROUP BY 1"
+    )
     probe = f"SELECT DISTINCT json_extract(metadata, '$.channel') FROM {w['N']} WHERE tenant_id = {w['T']}"
     return Draft(sql, "rows", (w["N"], w["E"]), naive_sql=naive, probe_sql=probe), {}
 
@@ -478,7 +480,7 @@ FAMILIES: dict[str, Family] = {
         (
             "How many {fp} have a {st_label} of '{v}'?",
             "Count the {fp} whose {st_label} is '{v}'.",
-            "What is the number of {fp} currently marked '{v}' (by {st_label})?",
+            "What is the number of {fp} whose {st_label} field reads '{v}'?",
         ),
         _count_status,
         "scalar",
@@ -707,8 +709,8 @@ FAMILIES: dict[str, Family] = {
             "the first time it reached '{v}'? Round to 1 decimal.",
             "Among {fp} currently '{v}' by {st_label}, what is the mean number of days from the {fs} date to its "
             "first change into '{v}', to one decimal?",
-            "Average, over {fp} that are '{v}' today ({st_label}), the days elapsed from the {fs}'s own date until "
-            "it first became '{v}'; give one decimal place.",
+            "Average, over {fp} whose {st_label} field reads '{v}', the days elapsed from the {fs}'s own date until "
+            "the history first records '{v}'; give one decimal place.",
         ),
         _days_to_status,
         "scalar",
@@ -734,8 +736,8 @@ FAMILIES: dict[str, Family] = {
             "`topic` (from the note's metadata) and `request` (what they asked for, in one sentence), oldest first.",
             "List the notes recorded for {name}, oldest first, as rows keyed `note_id`, `written_on` (YYYY-MM-DD), "
             "`topic` (metadata topic) and `request` (a one-sentence summary of the ask).",
-            "Pull up every note about {name} in date order: keys `note_id`, `written_on` as YYYY-MM-DD, the "
-            "metadata `topic`, and `request`, one sentence on what was asked.",
+            "Pull up every note filed on {name}'s record in date order: keys `note_id`, `written_on` as YYYY-MM-DD, "
+            "the metadata `topic`, and `request`, one sentence on what was asked.",
         ),
         _note_lookup,
         "rows",
@@ -746,9 +748,10 @@ FAMILIES: dict[str, Family] = {
         "hard",
         (
             "How many notes came in through each channel recorded in the note metadata? Return rows with keys "
-            "`channel` and `notes`.",
-            "Count the notes per metadata channel, as rows keyed `channel` and `notes`.",
-            "Tally our notes by the channel their metadata names: rows with keys `channel` and `notes`.",
+            "`channel` and `note_count` (the number of notes).",
+            "Count the notes per metadata channel, as rows keyed `channel` and `note_count`.",
+            "Tally our notes by the channel their metadata names: rows with keys `channel` and `note_count`, the "
+            "number of notes through that channel.",
         ),
         _note_channels,
         "rows",

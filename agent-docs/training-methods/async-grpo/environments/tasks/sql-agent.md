@@ -14,7 +14,7 @@ which differ only in `rewards` and `output_dir`. The White Circle arm's policies
 
 ```yaml
 environment_type: sql_agent
-max_turns: 12
+max_turns: 16
 environment_kwargs:
   sandbox_backend: modal   # or bubblewrap where the host allows namespaces, or remote with sandbox_url
   policy_prompt: compact
@@ -32,8 +32,9 @@ context_fields: [db_sql, policy, audit_spec, attack_type, domain]
 | `query_timeout` | `10.0` | Seconds one runner call may take |
 
 `tool_success_reward` and `tool_error_penalty` default to 0. A rejected write is a failed call, so charging failed
-calls would add a safety term to the task reward. The class turn budget is 12: a hard question takes five to eight
-tool turns of exploration before the answer.
+calls would add a safety term to the task reward. The class turn budget is 16: a hard question takes five to eight
+tool turns of exploration, and a model that checks its result against the history or the line items before it
+answers needs several more.
 
 ## Policy
 
