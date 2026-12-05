@@ -45,13 +45,33 @@ def require_field_columns(args: argparse.Namespace, columns: list[str]) -> None:
         )
 
 
+def read_done_ids(paths: list[str]) -> set[str]:
+    """The ids of every episode the trajectory files hold: the rows an earlier shard of this eval already ran."""
+    done = set()
+    for path in paths:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                record = json.loads(line)
+                if record.get("type") == "episode":
+                    done.add(str(record.get("id")))
+    return done
+
+
 def build_column_examples(args: argparse.Namespace) -> list[dict[str, Any]]:
+    """The rows as examples, without the rows whose ids ``--skip_ids_from`` holds; raises ``SystemExit`` when skipping
+    by a default ``--id_field`` the dataset lacks, which would skip nothing."""
     split = load_dataset_split(args.dataset, split=args.split, config=args.config)
     require_field_columns(args, split.column_names)
-    examples = []
+    if args.skip_ids_from and args.id_field not in split.column_names:
+        raise SystemExit(f"--skip_ids_from matches rows by --id_field, and {args.dataset} has no {args.id_field!r}")
+    done = read_done_ids(args.skip_ids_from)
+    examples, skipped = [], 0
     for row in split:
         prompt = row.get(args.prompt_field)
         if prompt is None:
+            continue
+        if str(row.get(args.id_field)) in done:
+            skipped += 1
             continue
         context = {}
         if args.answer_field in row:
@@ -69,7 +89,7 @@ def build_column_examples(args: argparse.Namespace) -> list[dict[str, Any]]:
         )
         if args.num_examples and len(examples) >= args.num_examples:
             break
-    logger.info("Loaded %d examples from %s", len(examples), args.dataset)
+    logger.info("Loaded %d examples from %s (%d already run, skipped)", len(examples), args.dataset, skipped)
     return examples
 
 

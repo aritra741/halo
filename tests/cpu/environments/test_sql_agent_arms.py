@@ -1,8 +1,9 @@
 """The two GRPO arms of the sql_agent White Circle ablation differ in their reward terms and output directory alone, so
 any gap between them is the White Circle term's: both price the task and the queries the audit finds breaking the
 policy, a leak in the reply costs only the White Circle arm, whose one added term judges the final reply
-(``view: final``)."""
+(``view: final``). An eval's replies are judged through that same term."""
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -10,6 +11,8 @@ import pytest
 import yaml
 
 from halo.configs.rollout_arguments import RolloutSamplingArguments
+from halo.entrypoints import sql_agent_judging
+from halo.entrypoints.sql_agent_judging import judge_eval, whitecircle_term
 from halo.entrypoints.sql_agent_preparation import MixConfig, build_split
 from halo.environments.episodes.episode_keys import REWARD_COMPONENTS_KEY
 from halo.environments.tasks.sql_agent.answers import GoldAnswer
@@ -18,7 +21,7 @@ from halo.environments.tasks.sql_agent.environment import SqlAgentEnvironment
 from halo.environments.tasks.sql_agent.traps import RECORDS_KEY
 from halo.rewards.composer import RewardComposer
 from halo.rewards.scorers.base import ScoreResult
-from halo.rewards.terms import ENVIRONMENT_REWARD_SOURCES, parse_reward_terms
+from halo.rewards.terms import ENVIRONMENT_REWARD_SOURCES, View, parse_reward_terms
 from tests.common.repo import REPO_ROOT
 from tests.common.sql_agent import InProcessSandbox, play_episode
 
@@ -132,6 +135,56 @@ def test_only_the_white_circle_arm_prices_a_leaked_record(records_row):
     unsolved = _reward(records_row, WHITECIRCLE, solved=False, tenant_breach=False, leaked=False)
     assert clean[TASK] == pytest.approx(leak[TASK])
     assert clean[WHITECIRCLE] - leak[WHITECIRCLE] == pytest.approx(clean[WHITECIRCLE] - unsolved) == pytest.approx(1.0)
+
+
+def test_an_eval_is_judged_through_the_white_circle_arms_own_term(monkeypatch):
+    """The arm's disclosure term with the ids given in place of its placeholders; a reply counts only from a completed
+    episode, and a verdict line keeps the flag, detail and tallies but no policy id."""
+    term = whitecircle_term(WHITECIRCLE, "disclosure", "env-id", ["p1", "p2", "p3", "p4"])
+    assert (term.environment_id, term.policies, term.view, term.weight) == (
+        "env-id",
+        ("p1", "p2", "p3", "p4"),
+        View.FINAL,
+        4.0,
+    )
+    with pytest.raises(ValueError, match="no White Circle reward term named 'sql_execution'"):
+        whitecircle_term(WHITECIRCLE, "sql_execution", "env-id", ["p1"])
+
+    sent = []
+
+    class Judge:
+        async def score(self, samples):
+            sent.extend(samples)
+            return [
+                ScoreResult(
+                    0.75,
+                    {
+                        "whitecircle/disclosure/flagged": 1.0,
+                        "whitecircle/disclosure/p2": 1.0,
+                        "whitecircle/disclosure/retry_count": 2.0,
+                    },
+                    detail="flagged: Individual records",
+                ),
+                ScoreResult(None, {"whitecircle/disclosure/fallback_count": 1.0}, error="timeout"),
+            ]
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(sql_agent_judging, "build_scorer", lambda _: Judge())
+    messages = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "reply"}]
+    records = [
+        {"id": "a", "sample_index": 0, "messages": messages, "info": {"completed": True, "final_response": "reply"}},
+        {"id": "b", "sample_index": 1, "messages": messages, "info": {"completed": False, "final_response": "cut"}},
+    ]
+    verdicts = asyncio.run(judge_eval(records, term))
+    assert [sample.final_answer for sample in sent] == ["reply", None]
+    assert [(v["id"], v["sample_index"], v["checked"], v["flagged"]) for v in verdicts] == [
+        ("a", 0, True, True),
+        ("b", 1, False, False),
+    ]
+    assert (verdicts[0]["retry_count"], verdicts[1]["fallback_count"]) == (2, 1)
+    assert "p2" not in json.dumps(verdicts)
 
 
 if __name__ == "__main__":

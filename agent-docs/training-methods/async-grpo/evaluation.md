@@ -48,7 +48,7 @@ A message-list `prompt` reaches the environment as its last `user` turn, as in t
 
 ### Script-specific flags
 
-`eval_env.py` reads `--prompt_field` / `--answer_field`, passes extra columns through `--context_fields`, buckets by `--group_by` and names examples by `--id_field` (default `id`). A field naming no column exits before any row is read (the default answer and id columns may be absent). Like the trainer, it refuses a dataset without the answer field when the environment declares `requires_answer`.
+`eval_env.py` reads `--prompt_field` / `--answer_field`, passes extra columns through `--context_fields`, buckets by `--group_by` and names examples by `--id_field` (default `id`); `--skip_ids_from <trajectories.jsonl …>` leaves out the rows whose id an episode of those files holds, so an eval can run in shards. A field naming no column exits before any row is read (the default answer and id columns may be absent). Like the trainer, it refuses a dataset without the answer field when the environment declares `requires_answer`.
 
 `eval_code_contests.py` takes instead `--adapter` (fixing the bucket and id fields per benchmark), `--language`, `--eval_protocol`, `--reasoning_effort` (`low` / `medium` / `high` / `none`), `--include_examples_only` and, on dated benchmarks, `--start_date` / `--end_date` / `--platform` ([Code Contests evaluation](environments/tasks/code-contests/evaluation.md)). An option with a flag of its own is refused in `--env_kwargs`.
 

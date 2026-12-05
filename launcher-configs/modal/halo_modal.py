@@ -458,10 +458,14 @@ def evaluate(
     max_tokens: int = 2048,
     env_kwargs: str = '{"sandbox_backend": "modal"}',
     server_hours: float = 4.0,
+    max_turns: int = 0,
+    skip_ids_from: str = "",
 ) -> dict:
     """Run the held-out split through ``eval_env.py`` against the base, or the base plus one exported engine adapter
     (``adapter``: a directory on the Volume), served in a Sandbox for at most ``server_hours``; writes results and
-    trajectories to the Volume."""
+    trajectories to the Volume. ``max_turns`` 0 keeps the environment's own cap; ``skip_ids_from`` (trajectory files
+    on the Volume, space-separated) leaves out the rows an earlier shard of this eval ran, so
+    ``score_sql_agent_eval.py`` merges the shards into one report."""
     started = time.time()
     token = secrets.token_urlsafe(24)
     served = f"--lora-modules {run_name}={adapter}" if adapter else ""
@@ -518,6 +522,8 @@ def evaluate(
                     str(out / "results.json"),
                     "--save_trajectories",
                     str(out / "trajectories.jsonl"),
+                    *(["--max_turns", str(max_turns)] if max_turns else []),
+                    *(["--skip_ids_from", *skip_ids_from.split()] if skip_ids_from else []),
                 ]
             )
         finally:

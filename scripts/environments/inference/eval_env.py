@@ -56,6 +56,13 @@ def parse_args() -> argparse.Namespace:
         "--env_kwargs", default="{}", help="JSON dict merged into the env config (e.g. search_backend, open_book)."
     )
     p.add_argument("--num_examples", type=int, default=100, help="Cap on examples (0 = all).")
+    p.add_argument(
+        "--skip_ids_from",
+        nargs="*",
+        default=[],
+        help="Trajectory files of earlier shards of this eval: rows whose --id_field one of their episodes holds are "
+        "not run again, and the scorer merges the shards.",
+    )
     p.add_argument("--num_samples", type=int, default=1, help="Episodes per example (success@k).")
     p.add_argument(
         "--success_threshold",

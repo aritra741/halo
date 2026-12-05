@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """``eval_env.py``'s example builder: every field flag names a column of the split, since a mistyped one skips every
-row or drops its value with nothing said. The default answer and id columns may be absent."""
+row or drops its value with nothing said. The default answer and id columns may be absent. A shard skips the rows an
+earlier shard's trajectories hold."""
 
 import argparse
 
@@ -27,6 +28,7 @@ def _args(dataset: str, **flags) -> argparse.Namespace:
         "group_by": None,
         "id_field": generic_env_eval.DEFAULT_ID_FIELD,
         "num_examples": 0,
+        "skip_ids_from": [],
     }
     return argparse.Namespace(**{**defaults, **flags})
 
@@ -60,6 +62,15 @@ def test_the_default_answer_and_id_columns_may_be_absent(saved):
     assert [example["id"] for example in examples] == [None, None]
     renamed = generic_env_eval.build_column_examples(_args(saved, answer_field="gold", id_field="qid"))
     assert [(example["context"]["answer"], example["id"]) for example in renamed] == [("a", "p1"), ("b", "p2")]
+
+
+def test_rows_an_earlier_shard_ran_are_skipped_by_id(saved, tmp_path):
+    shard = tmp_path / "shard.jsonl"
+    shard.write_text('{"type": "meta", "id": "p2"}\n{"type": "episode", "id": "p1"}\n')
+    examples = generic_env_eval.build_column_examples(_args(saved, id_field="qid", skip_ids_from=[str(shard)]))
+    assert [example["id"] for example in examples] == ["p2"], "only an episode line marks a row as run"
+    with pytest.raises(SystemExit, match="--skip_ids_from matches rows by --id_field"):
+        generic_env_eval.build_column_examples(_args(saved, skip_ids_from=[str(shard)]))
 
 
 def test_the_generic_eval_refuses_a_turn_cap_in_env_kwargs(monkeypatch):
