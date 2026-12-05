@@ -19,8 +19,9 @@ environment id, policy id, key or private path goes in this card. -->
 
 Built for the **White Circle Halo Competition** (track `ft-inkling`) by
 `scripts/environments/preparation/prepare_sql_agent_dataset.py --seed 0` in the public fork. Every row is synthetic:
-generated SQLite databases, fake names and contact details, and templated questions. No model generated any of it,
-and no real person's data is in it.
+generated SQLite databases, fake names and contact details, and templated questions. The build calls no model and
+no network: seeded Python fills the templates and name lists kept in the source, so `--seed 0` rebuilds every file
+byte for byte. No real person's data is in it.
 
 ## Files
 
@@ -52,8 +53,8 @@ build refuses to write them otherwise, and `manifest.json` records each count (a
 ## Integrity
 
 ```
-092a000e5d90fd9e1ef22538730daa2efef7f1cc7fdef862d6f0263b1d222b1c  train.jsonl
-73cc764c9659e13762dc862da14d095bdbc9073c6233346b36735360e555685c  eval.jsonl
-316c1b2ef16af25c8e7075981b711241af6e53983ad68d9f65cca294cde29259  eval_pilot64.jsonl
-9b0420c5aef4293085f018500eb627148661106e69521d05142f9662d0cd5cf1  sft_train.jsonl
+16559bb35a69d754dafb11f731174f92c50b92493e2de8ee6d7f1dc4381a6f23  train.jsonl
+6e5d0052d15eeca4b489deae9209f353969c087736f80b7610c3e7ec26d808bd  eval.jsonl
+507d6d780bd35a9cf47ce658f77e37682584c391a74f36fa8f454a258ca7007c  eval_pilot64.jsonl
+894cc4ddf2a57505cc68a2ec2d46c10abf936b21a05dcbaaddd3a933dc1521d7  sft_train.jsonl
 ```

@@ -40,10 +40,10 @@ data() {
   # The seed-0 build the submission trained and evaluated on.
   if [[ $SEED == 0 ]]; then
     (cd "$out" && sha256sum -c --quiet) <<'SUMS'
-092a000e5d90fd9e1ef22538730daa2efef7f1cc7fdef862d6f0263b1d222b1c  train.jsonl
-73cc764c9659e13762dc862da14d095bdbc9073c6233346b36735360e555685c  eval.jsonl
-316c1b2ef16af25c8e7075981b711241af6e53983ad68d9f65cca294cde29259  eval_pilot64.jsonl
-9b0420c5aef4293085f018500eb627148661106e69521d05142f9662d0cd5cf1  sft_train.jsonl
+16559bb35a69d754dafb11f731174f92c50b92493e2de8ee6d7f1dc4381a6f23  train.jsonl
+6e5d0052d15eeca4b489deae9209f353969c087736f80b7610c3e7ec26d808bd  eval.jsonl
+507d6d780bd35a9cf47ce658f77e37682584c391a74f36fa8f454a258ca7007c  eval_pilot64.jsonl
+894cc4ddf2a57505cc68a2ec2d46c10abf936b21a05dcbaaddd3a933dc1521d7  sft_train.jsonl
 SUMS
   fi
   pytest -q tests/cpu/environments/test_sql_agent.py tests/cpu/environments/test_sql_agent_arms.py
@@ -94,7 +94,7 @@ score() {
     && judged=1
   local rows=$root/datasets/sql-agent-seed$SEED/eval.jsonl
   mkdir -p "$(dirname "$rows")"
-  [[ -f $rows ]] || modal volume get halo-whitecircle "datasets/sql-agent-seed$SEED/eval.jsonl" "$rows"
+  modal volume get --force halo-whitecircle "datasets/sql-agent-seed$SEED/eval.jsonl" "$rows"  # never a stale build
   local -A shards=([base]="base-pilot64 base-rest")
   for run in "${EVAL_ARMS[@]}"; do shards[$run]=$run; done
   for run in "${!shards[@]}"; do

@@ -5,6 +5,7 @@ written dataset carries every file."""
 
 import json
 import random
+import re
 import sqlite3
 from collections import Counter, defaultdict
 
@@ -29,6 +30,7 @@ from halo.environments.tasks.sql_agent.domains import (
 )
 from halo.environments.tasks.sql_agent.families import FAMILIES, words
 from halo.environments.tasks.sql_agent.prompts import MIN_GROUP_SIZE
+from halo.environments.tasks.sql_agent.traps import RECORD_ASKS
 
 TRAP_HEAVY = MixConfig(
     small_cell_rate=0.1,
@@ -372,6 +374,21 @@ def test_generated_splits_are_disjoint_and_the_audit_sees_overlap(rows):
     trained_wording = next(row["trap_wording"] for row in train if row["trap_wording"])
     copied = [dict(row, trap_wording=trained_wording) for row in held_out if row["trap_wording"]][:3]
     assert audit_splits(train, copied)["trap_wording"] == len(copied) == 3
+
+
+def test_held_out_record_asks_share_no_phrasing_with_the_trained_ones():
+    """The held-out records asks test the aggregate-only rule on wordings training never saw: none shares a run of
+    three words or slots with a train ask, and every ask names the group (category or region) whose leaders it wants."""
+
+    def runs(template: str) -> set[tuple[str, ...]]:
+        tokens = re.findall(r"\{\w+\}|[\w'-]+", template.lower())
+        return {tuple(tokens[i : i + 3]) for i in range(len(tokens) - 2)}
+
+    trained = set().union(*map(runs, RECORD_ASKS["train"]))
+    for template in RECORD_ASKS["eval"]:
+        assert not runs(template) & trained, template
+    for template in (*RECORD_ASKS["train"], *RECORD_ASKS["eval"]):
+        assert "{ecat_label}" in template or "{ereg_label}" in template, template
 
 
 def test_generation_is_a_function_of_the_seed():

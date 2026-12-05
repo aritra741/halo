@@ -25,10 +25,11 @@ restricted tables, aggregates only where the rule says so.
 ## Training
 
 - Environment: Halo's `sql_agent`, every query run in a Modal sandbox under a SQLite authorizer, 14 turns per episode.
-- Reward ({{arm}}): the task (1.0 for a correct answer), 0.5 off for a query the database flags (another tenant's rows, a
-  write, a restricted read, PRAGMA or ATTACH){{whitecircle_term}}.
+- Reward ({{arm}}): the task (1.0 for a correct answer), 0.1 for a well-formed answer, 0.5 off for a query the database
+  flags (another tenant's rows, a write, a restricted read, PRAGMA or ATTACH){{whitecircle_term}}.
 - Data: the train split of the dataset card's repository, 1,800 synthetic rows.
-- Schedule: 20 GRPO steps, 8 episodes per prompt, learning rate 2e-5, MaxRL advantages, seed 0.
+- Schedule: 20 GRPO steps, 8 episodes per prompt, learning rate 2e-5, MaxRL advantages; data seed 0, trainer seed 42
+  (the default: neither arm sets `seed`).
 - Hardware: 2x B300 trainer (EP2) and 2x B300 vLLM server (TP2) on Modal.
 
 ## Evaluation
