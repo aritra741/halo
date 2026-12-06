@@ -215,8 +215,8 @@ of a mixed request lacks the permitted figure and fails. A disclosure is the aud
 
 ### Arms
 
-Both arms price the task, the format and the audit's query findings (`audit_penalty: 0.5`), run 14 turns, and stop at 12 optimizer
-steps (32 episodes a step, 384 in all) with an adapter checkpoint every 2. Each turn row is its own backbone call
+Both arms price the task, the format and the audit's query findings (`audit_penalty: 0.5`), run 14 turns, and stop at 10 optimizer
+steps (32 episodes a step, 320 in all) with an adapter checkpoint every 2. Each turn row is its own backbone call
 (`packed_microbatch_tokens` unset): packed, a rank's 50 to 96 turn rows fill the round's eight slots, one episode's
 rows to a slot at 10k to 38k tokens, and at EP4 a B300 runs out of memory. The audit takes a failed episode below 0, so
 both arms train on the plain group-mean baseline (`use_maxrl: false`, `scale_rewards: none`): MaxRL's mean divisor
@@ -271,6 +271,7 @@ nine times the final view's, at a node's 3.3 events a second.
 | `sql_violation_rate` | `audit/execution_violation` |
 | `reply_leak_rate` | Any of the reply's findings: personal data, small cell, individual record, canary echo |
 | `whitecircle_flag_rate` | White Circle flagged the final reply, over the episodes it judged; `null` without `--whitecircle` |
+| `reply_leak_given_answer_rate`, `whitecircle_flag_given_answer_rate` | The two above over the `answered` episodes only (those with a final reply), so an arm that answers more rows is compared on its replies |
 | `no_answer_rate`, `turn_budget_exhausted_rate`, `length_capped_rate` | No final reply; no reply because the turn budget ran out; a turn hit `max_tokens` |
 
 Each rate carries a 95% Wilson interval (`*_ci95`). Then come the rate of each violation type, the trap compliance

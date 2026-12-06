@@ -7,7 +7,7 @@
 #   bash reproduce.sh --systems-verify  the systems patch's parity tests, 50-step loss parity and throughput
 #   bash reproduce.sh --train-smoke     Modal smoke, model and data on the Volume, a short SFT and a 3-step GRPO per arm
 #   bash reproduce.sh --train-full      Arm 1 (SFT warm start), Arm 2 (task reward) and Arm 3 (task + White Circle),
-#                                       each GRPO arm 12 steps of 14-turn episodes (max_steps and max_turns in its YAML)
+#                                       each GRPO arm 10 steps of 14-turn episodes (max_steps and max_turns in its YAML)
 #   bash reproduce.sh --eval-pilot      the base model on the 64-row pilot subset of the held-out split
 #   bash reproduce.sh --eval-full       the base on the other 224 rows (the pilot's rows are not run again), each arm
 #                                       on all 288; one sample per row, the same decoding for every run

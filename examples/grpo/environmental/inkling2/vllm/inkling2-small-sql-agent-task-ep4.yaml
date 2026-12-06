@@ -74,7 +74,7 @@ use_chunked_grpo_logprobs: true
 # slots past any budget (one episode's rows a slot, 10k-38k tokens), which ran a B300 out of memory at EP4
 max_train_row_tokens: 6144  # keeps 86% of base final-answer rows; 4096 left out 55%
 loss_forward_importance_weights: true
-max_steps: 12  # 384 episodes, sized to the Modal budget (agent-docs sql-agent page, Arms)
+max_steps: 10  # 320 episodes, sized to the Modal budget (agent-docs sql-agent page, Arms)
 learning_rate: 2.0e-05
 lr_scheduler_type: constant_with_warmup
 warmup_steps: 3
@@ -88,7 +88,7 @@ rewards:
 # --- Output ---
 output_dir: checkpoints/env-grpo-inkling2-small-sql-agent-task-ep4
 save_steps: 2
-save_total_limit: 6  # all six, so the other arm can be matched at any of them
+save_total_limit: 5  # all five, so the other arm can be matched at any of them
 
 # --- Logging ---
 logging_steps: 1

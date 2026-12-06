@@ -56,7 +56,7 @@ def test_both_arms_price_the_policy_audit_alike_within_a_budget_sized_run():
     task = _load(TASK)
     assert task["environment_kwargs"]["audit_penalty"] > 0, "the task arm prices the queries the audit flags too"
     assert task["max_turns"] == 14
-    assert task["max_steps"] == 12 and task["save_steps"] == 2
+    assert task["max_steps"] == 10 and task["save_steps"] == 2
 
 
 def test_arms_run_the_sandboxed_sql_agent_under_the_shared_grpo_settings():
