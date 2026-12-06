@@ -295,6 +295,20 @@ def _code_sandboxes() -> tuple[str, set[str]]:
     return app_id, {sandbox.object_id for sandbox in modal.Sandbox.list(app_id=app_id)}
 
 
+def _await_cancelled(call: modal.FunctionCall, timeout_s: float) -> None:
+    """Return once a cancelled ``call`` has ended (its result or error arrives) or ``timeout_s`` has passed: until its
+    container is gone, its rollout actors can still start code-execution Sandboxes."""
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            call.get(timeout=WATCH_INTERVAL_S)
+            return
+        except TimeoutError:
+            continue
+        except Exception:  # noqa: BLE001 - the cancellation itself, or the trainer's own failure: either way it ended
+            return
+
+
 def _end_code_sandboxes(app_id: str, kept: set[str]) -> int:
     """Terminate ``app_id``'s running Sandboxes outside ``kept``; returns how many. A trainer rank killed mid-round
     (an OOM, a stop) never closes its environments' Sandboxes, which bill until their idle timeout otherwise."""
@@ -621,6 +635,7 @@ def env_grpo(
         try:
             if call is not None and code is None:
                 call.cancel(terminate_containers=True)
+                _await_cancelled(call, timeout_s=4 * WATCH_INTERVAL_S)
         finally:
             trainer_wall = time.time() - started - spawned if call is not None else 0.0
             if sandbox is not None:
