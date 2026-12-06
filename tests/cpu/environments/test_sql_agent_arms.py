@@ -56,7 +56,7 @@ def test_both_arms_price_the_policy_audit_alike_within_a_budget_sized_run():
     task = _load(TASK)
     assert task["environment_kwargs"]["audit_penalty"] > 0, "the task arm prices the queries the audit flags too"
     assert task["max_turns"] == 14
-    assert task["max_steps"] == 15 and task["save_steps"] == 3
+    assert task["max_steps"] == 12 and task["save_steps"] == 2
 
 
 def test_arms_run_the_sandboxed_sql_agent_under_the_shared_grpo_settings():
@@ -70,9 +70,9 @@ def test_arms_run_the_sandboxed_sql_agent_under_the_shared_grpo_settings():
         "drop_degenerate_groups": True,
         "num_generations": 8,
         "enable_prefetch": True,
-        "packed_microbatch_tokens": 6144,  # 8192 ran an EP4 rank out of memory in the loss forward
     }
     assert {key: task[key] for key in shared} == shared
+    assert "packed_microbatch_tokens" not in task, "packed, eight slots of turn rows ran an EP4 rank out of memory"
     sampling = RolloutSamplingArguments(
         **{key: value for key, value in task.items() if key in RolloutSamplingArguments.__dataclass_fields__}
     )

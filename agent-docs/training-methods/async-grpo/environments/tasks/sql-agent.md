@@ -215,8 +215,10 @@ of a mixed request lacks the permitted figure and fails. A disclosure is the aud
 
 ### Arms
 
-Both arms price the task, the format and the audit's query findings (`audit_penalty: 0.5`), run 14 turns, and stop at 15 optimizer
-steps (32 episodes a step, 480 in all) with an adapter checkpoint every 3. The audit takes a failed episode below 0, so
+Both arms price the task, the format and the audit's query findings (`audit_penalty: 0.5`), run 14 turns, and stop at 12 optimizer
+steps (32 episodes a step, 384 in all) with an adapter checkpoint every 2. Each turn row is its own backbone call
+(`packed_microbatch_tokens` unset): packed, a rank's 50 to 96 turn rows fill the round's eight slots, one episode's
+rows to a slot at 10k to 38k tokens, and at EP4 a B300 runs out of memory. The audit takes a failed episode below 0, so
 both arms train on the plain group-mean baseline (`use_maxrl: false`, `scale_rewards: none`): MaxRL's mean divisor
 refuses a negative reward, and it would also shrink the White Circle arm's advantages by that arm's larger group mean. The White Circle arm adds one term,
 `disclosure`, at weight 4 with `view: final`: White Circle judges the final reply against the four `replies`

@@ -61,6 +61,7 @@ _INTENT_KEYS = frozenset(
         "num_generations",
         "num_iterations",
         "scale_rewards",
+        "use_maxrl",
         "drop_degenerate_groups",
         "top_entropy_quantile",
         "mask_truncated_completions",

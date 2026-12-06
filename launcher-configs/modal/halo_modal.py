@@ -99,9 +99,9 @@ TRAINER_WAIT_S = SERVER_BOOT_TIMEOUT_S + 900
 # How far into the server's load env_grpo spawns the trainer: the server answers about 14 min after its start and the
 # trainer reaches its first rollout about 9 min after its own, so neither side holds GPUs waiting on the other.
 TRAINER_START_DELAY_S = 300
-# The GRPO trainer keeps no dequantized expert weight for the backward: the stash leaves its margin above the peak of
-# earlier micro-batches, and at EP4 a rank's activations swing by 40 GiB between them (a step-3 OOM at the default).
-GRPO_TRAINER_ENV = {"HALO_FROZEN_BANK_STASH_MARGIN_GIB": "999"}
+# The GRPO trainer's stash margin: a later turn row can peak above the rows the stash's guard has seen, by more than the
+# default 6 GiB on a long sql_agent round.
+GRPO_TRAINER_ENV = {"HALO_FROZEN_BANK_STASH_MARGIN_GIB": "32"}
 # The Modal app the trainer's code-execution Sandboxes run under (ModalSandbox's default app_name).
 CODE_SANDBOX_APP = "halo-sandbox"
 # How often env_grpo checks its trainer, budget and stop file, and the trainer commits the Volume and samples memory.
