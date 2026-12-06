@@ -514,6 +514,7 @@ def sft(
     volumes={STORE: store},
     secrets=[_env_secret("WHITECIRCLE_API_KEY")],
     timeout=24 * 3600,
+    retries=0,  # a failed trainer ends the run; env_grpo's poll loop never sees a silent second attempt
 )
 def grpo_trainer(config: str, model_dir: str, server_url: str, token: str, output_dir: str, overrides: str) -> int:
     """``env_grpo``'s trainer, started while its rollout server loads: registers this container's adapter tunnel with
@@ -570,6 +571,8 @@ def grpo_trainer(config: str, model_dir: str, server_url: str, token: str, outpu
     cpu=4,
     memory=16384,
     timeout=24 * 3600,
+    nonpreemptible=True,  # a preempted orchestrator restarts the run from step 0 under a fresh budget
+    retries=0,  # Modal's default, stated: a failed orchestrator is never re-run with the same input
 )
 def env_grpo(
     config: str,
@@ -670,7 +673,16 @@ def env_grpo(
     return record if stopped is not None else _require_success(record)
 
 
-@app.function(image=trainer_image, volumes={STORE: store}, cpu=8, memory=16384, timeout=8 * 3600)
+# Not preemptible: a restart reruns the whole split against a new server, and the trajectories are written at the end.
+@app.function(
+    image=trainer_image,
+    volumes={STORE: store},
+    cpu=8,
+    memory=16384,
+    timeout=8 * 3600,
+    nonpreemptible=True,
+    retries=0,
+)
 def evaluate(
     run_name: str,
     dataset: str = f"{STORE}/datasets/sql-agent-seed0/eval.jsonl",
