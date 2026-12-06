@@ -10,7 +10,7 @@ The length terms read each level's profile (``environment_kwargs.reasoning_effor
 pays at most the larger of the two and a solve at most the cap. Per level, a failed episode is paid to reason up to
 its budget and charged past it, one turn past the budget leaves the price short of its cap, and the output budget
 still holds a turn after the whole budget, so the price binds before running out does. A higher level is priced lower
-and given more free reasoning."""
+and given more free reasoning. Across every environmental recipe, MaxRL never runs beside an environment penalty."""
 
 import re
 import types
@@ -670,6 +670,31 @@ def test_the_relations_pass_the_shipped_economy_and_refuse_a_bad_one():
     room = base["episode_tokens"] - _contract(base).answer_room
     assert _no_turn_after_the_budget(with_profiles(high={REASONING_BUDGET_KEY: room + 1}), "high")
     assert _no_turn_after_the_budget(with_profiles(high={REASONING_BUDGET_KEY: room}), "high") is None
+
+
+def _env_penalties(path: Path) -> dict[str, float]:
+    env = _yaml.load(path).get("environment_kwargs") or {}
+    return {key: value for key, value in env.items() if key.endswith("_penalty") and value > 0}
+
+
+def test_no_recipe_runs_maxrl_beside_an_environment_penalty(subtests):
+    """MaxRL divides each advantage by its group's mean reward, and every step refuses a negative reward, so a recipe
+    that turns it on beside a penalty its environment subtracts (sql_agent's ``audit_penalty``) dies on the first round
+    where a penalized episode earns less than the penalty."""
+    recipes = [
+        p
+        for p in sorted((REPO_ROOT / "examples" / "grpo" / "environmental").rglob("*.yaml"))
+        if isinstance(_yaml.load(p), dict)
+    ]
+    assert any(_env_penalties(p) for p in recipes), "no recipe prices an environment penalty: the scan is broken"
+    for path in recipes:
+        if not _yaml.load(path).get("use_maxrl", False):
+            continue
+        with subtests.test(recipe=_label(path)):
+            assert not _env_penalties(path), (
+                f"use_maxrl beside {_env_penalties(path)}: the penalty can take an episode below 0, which MaxRL's "
+                "mean divisor refuses at the step; turn MaxRL off"
+            )
 
 
 if __name__ == "__main__":

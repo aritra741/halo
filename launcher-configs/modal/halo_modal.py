@@ -5,7 +5,7 @@ This checkout is overlaid on the image's Halo 1.3.0 at ``/workspace`` (without `
 functions run the code in this branch, which the stock Modal recipes do not. Environmental GRPO pairs the trainer's
 container with a vLLM Sandbox from the Inkling 2 server image on GPUs of its own, joined by ``adapter_relay.py``.
 
-    set -a; . ./.env; set +a          # MODAL_TOKEN_ID/SECRET for the CLI; HF_TOKEN and WHITECIRCLE_API_KEY if set
+    set -a; . ./.env; set +a          # HALO_MODAL_WORKSPACE; HF_TOKEN and WHITECIRCLE_API_KEY if set
     modal run launcher-configs/modal/halo_modal.py::smoke
     modal run launcher-configs/modal/halo_modal.py::fetch_model --repo-id thinkingmachines/Inkling-2-Small
     modal run launcher-configs/modal/halo_modal.py::prepare_data --seed 0
@@ -14,23 +14,56 @@ container with a vLLM Sandbox from the Inkling 2 server image on GPUs of its own
     modal run launcher-configs/modal/halo_modal.py::evaluate --run-name arm2-grpo --adapter <dir on the Volume>
     modal run launcher-configs/modal/halo_modal.py::benchmark --row inkling2-small-sft-lora-ep4 --point 4096x1
 
-The default RL layout is the one Halo measured Inkling-2-Small's adapter sync on: a 2x B300 trainer at EP2 beside a
-2x B300 vLLM server at TP2. EP2 holds 181.8 GiB per rank before step 1, which a B300 (267.7 GiB) fits and a B200 does
-not; ``HALO_MODAL_GPU=B200`` (set when the app is deployed or run) moves every function to B200s for the day an
-optimization brings EP2 under a B200's memory. The trainer's ``expert_parallel_size`` follows ``nproc``.
+Every launch first checks that the Modal credentials in effect belong to the workspace ``HALO_MODAL_WORKSPACE`` names,
+and refuses otherwise: ``MODAL_TOKEN_ID``/``MODAL_TOKEN_SECRET`` in the environment override the active profile, so a
+stale ``.env`` would bill another workspace without a word. ``python launcher-configs/modal/halo_modal.py``, run with
+the Modal CLI's interpreter, runs only that check.
+
+The RL layout is a 4x B300 GRPO trainer at EP4 beside a 2x B300 vLLM server at TP2, the trainer started only once
+the server answers. EP2, where Halo measured
+Inkling-2-Small's adapter sync, holds 181.8 GiB per rank before step 1, and a sql_agent round's packed micro-batches
+outgrow the rest of a B300 (267.7 GiB); SFT stays at EP2. ``HALO_MODAL_GPU=B200`` (set when the app is deployed or
+run) moves every function to B200s for the day an optimization brings EP2 under a B200's memory.
 """
 
+import asyncio
 import contextlib
 import json
 import os
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
 
 import modal
+from modal.config import _lookup_workspace, config
+
+
+def _require_expected_workspace() -> str:
+    """The workspace the credentials in effect (environment tokens, else the active profile) bill, when it is the one
+    ``HALO_MODAL_WORKSPACE`` names; any other answer, or none, stops the launch before anything reaches Modal."""
+    expected = os.environ.get("HALO_MODAL_WORKSPACE", "").strip()
+    if not expected:
+        raise SystemExit("HALO_MODAL_WORKSPACE is not set: name the Modal workspace this launch may bill, in .env.")
+    try:
+        found = asyncio.run(_lookup_workspace(config["server_url"], config["token_id"], config["token_secret"]))
+    except Exception as exc:  # noqa: BLE001 - any failure to resolve the workspace refuses the launch
+        raise SystemExit(
+            f"Could not resolve the Modal workspace of the credentials in effect: {type(exc).__name__}."
+        ) from exc
+    if found.username != expected:
+        raise SystemExit(
+            f"The Modal credentials in effect bill workspace {found.username!r}, not HALO_MODAL_WORKSPACE="
+            f"{expected!r}: unset MODAL_TOKEN_ID/MODAL_TOKEN_SECRET or select that workspace's profile."
+        )
+    return found.username
+
+
+# Checked where the launch starts, never in a container (which has no credentials of its own to check).
+WORKSPACE = _require_expected_workspace() if modal.is_local() else ""
 
 # Modal mounts this file alone at /root in the container, where the checkout is the /workspace overlay.
 REPO = Path(__file__).resolve().parents[2] if modal.is_local() else Path("/workspace")
@@ -55,8 +88,16 @@ if GPU_TYPE not in USD_PER_GPU_HOUR:
     raise ValueError(
         f"HALO_MODAL_GPU={GPU_TYPE!r}: Inkling-2-Small's frozen-expert recipes run on {sorted(USD_PER_GPU_HOUR)}"
     )
-# GPUs per side of the RL pair, and the SFT width: EP2 for the trainer, TP2 for the server.
+# The SFT width and the rollout server's: EP2 for SFT, TP2 for the server.
 RL_GPUS = 2
+# The GRPO trainer's: at EP2 a round's packed micro-batches, about one sql_agent trajectory each, outgrow a B300.
+GRPO_TRAINER_GPUS = 4
+# How long a rollout server may take to answer; loading the release from the Volume takes most of it.
+SERVER_BOOT_TIMEOUT_S = 1800
+# How long a GRPO server waits, from its start, for its trainer to register: its load, then the 4-GPU container's start.
+TRAINER_WAIT_S = SERVER_BOOT_TIMEOUT_S + 900
+# How often env_grpo checks its trainer, budget and stop file, and the trainer commits the Volume and samples memory.
+WATCH_INTERVAL_S = 30
 CHECKOUT_IGNORE = [
     ".git",
     "**/.git",
@@ -120,18 +161,22 @@ def _stream(argv: list[str], *, env: dict[str, str] | None = None) -> int:
     return subprocess.run(argv, cwd="/workspace", env={**os.environ, **(env or {})}).returncode
 
 
-def _telemetry(run_name: str, kind: str, gpus: int, started: float, extra: dict | None = None) -> dict:
-    """Write and return the run's wall clock, GPU hours and estimated dollars."""
+def _telemetry(
+    run_name: str, kind: str, gpus: int, started: float, extra: dict | None = None, gpu_seconds: float | None = None
+) -> dict:
+    """Write and return the run's wall clock, GPU hours and estimated dollars; ``gpu_seconds`` replaces ``gpus`` times
+    the wall clock for a run whose GPUs were not all held throughout."""
     wall = time.time() - started
+    gpu_hours = (gpus * wall if gpu_seconds is None else gpu_seconds) / 3600
     record = {
         "run": run_name,
         "kind": kind,
         "gpu_type": GPU_TYPE if gpus else None,
         "gpu_count": gpus,
         "wall_clock_s": round(wall, 1),
-        "gpu_hours": round(gpus * wall / 3600, 4),
-        "usd_gpu_estimate": round(gpus * wall / 3600 * USD_PER_GPU_HOUR[GPU_TYPE], 2),
-        "usd_all_in_estimate": round(gpus * wall / 3600 * USD_ALL_IN_PER_GPU_HOUR[GPU_TYPE], 2),
+        "gpu_hours": round(gpu_hours, 4),
+        "usd_gpu_estimate": round(gpu_hours * USD_PER_GPU_HOUR[GPU_TYPE], 2),
+        "usd_all_in_estimate": round(gpu_hours * USD_ALL_IN_PER_GPU_HOUR[GPU_TYPE], 2),
         "usd_per_gpu_hour_assumed": USD_PER_GPU_HOUR[GPU_TYPE],
         "finished_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         **(extra or {}),
@@ -163,12 +208,13 @@ def _wait_healthy(sandbox: modal.Sandbox, url: str, timeout_s: float) -> None:
 
 def _server_command(model_dir: str, tp: int, max_lora_rank: int, lora_target_modules: str, extra: str) -> str:
     """The Inkling 2 serve line of ``make up-vllm-inkling2``, behind the relay on RELAY_PORT. The command ends, and the
-    Sandbox with it, when either process exits: the relay exits once the trainer's heartbeat goes unanswered."""
+    Sandbox with it, when either process exits: the relay exits once the trainer's heartbeat goes unanswered, or when
+    no trainer URL was given and none registers within TRAINER_WAIT_S."""
     targets = f"--lora-target-modules {lora_target_modules}" if lora_target_modules else ""
     return (
         f"python3 /opt/halo/adapter_relay.py relay --upstream http://127.0.0.1:{VLLM_PORT} "
         f'--trainer_url "$HALO_TRAINER_URL" --adapter_dir {ADAPTER_DIR} --port {RELAY_PORT} '
-        f"--heartbeat_grace_s {HEARTBEAT_GRACE_S} & "
+        f"--heartbeat_grace_s {HEARTBEAT_GRACE_S} --trainer_wait_s {TRAINER_WAIT_S} & "
         f"vllm serve {model_dir} --port {VLLM_PORT} --tensor-parallel-size {tp} --gpu-memory-utilization 0.85 "
         '--dtype auto --weight-transfer-config \'{"backend": "nccl"}\' --moe-backend triton '
         "--return-tokens-as-token-ids --logprobs-mode processed_logprobs --enable-prefix-caching "
@@ -196,7 +242,7 @@ def _trainer_heartbeat(token: str):
 
 def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_url, token, hours, extra=""):
     """A vLLM Inkling 2 Sandbox on ``gpus`` GPUs of its own for at most ``hours``; returns it and its relay URL
-    (token included)."""
+    (token included) once the server answers. An empty ``trainer_url`` leaves the trainer to register its own."""
     sandbox = modal.Sandbox.create(
         "bash",
         "-lc",
@@ -207,17 +253,40 @@ def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_u
         memory=SERVER_MEMORY_MIB,
         volumes={STORE: store},
         encrypted_ports=[RELAY_PORT],
-        secrets=[modal.Secret.from_dict({"HALO_RELAY_TOKEN": token, "HALO_TRAINER_URL": trainer_url})],
+        secrets=[
+            modal.Secret.from_dict(
+                {"HALO_RELAY_TOKEN": token, **({"HALO_TRAINER_URL": trainer_url} if trainer_url else {})}
+            )
+        ],
         timeout=int(hours * 3600),
         app=modal.App.lookup(APP_NAME, create_if_missing=True),
     )
     try:
         url = f"{sandbox.tunnels()[RELAY_PORT].url}/{token}"
-        _wait_healthy(sandbox, f"{url}/health", timeout_s=1800)
+        _wait_healthy(sandbox, f"{url}/health", timeout_s=SERVER_BOOT_TIMEOUT_S)
     except BaseException:
         sandbox.terminate()
         raise
     return sandbox, url
+
+
+def _watch_trainer_container(done: threading.Event) -> None:
+    """Until ``done``: commit the Volume, so the checkpoints written so far survive a stop that ends the container, and
+    log each GPU's memory in use and its peak so far (every rank's, where the trainer logs its own rank's)."""
+    peak: dict[str, int] = {}
+    while not done.wait(WATCH_INTERVAL_S):
+        with contextlib.suppress(Exception):
+            store.commit()
+        query = ["nvidia-smi", "--query-gpu=index,memory.used", "--format=csv,noheader,nounits"]
+        with contextlib.suppress(Exception):
+            used = dict(line.split(", ") for line in _run(query).strip().splitlines())
+            peak = {gpu: max(int(mib), peak.get(gpu, 0)) for gpu, mib in used.items()}
+            sys.stdout.write(
+                "gpu memory MiB (used/peak): "
+                + " ".join(f"{gpu}:{used[gpu]}/{peak[gpu]}" for gpu in sorted(used))
+                + "\n"
+            )
+            sys.stdout.flush()
 
 
 def _use_linux_default_port_range() -> None:
@@ -249,11 +318,19 @@ def _reject_unfilled_reward_terms(config: str) -> None:
 
 
 def _export_adapter(output_dir: str, run_name: str) -> dict:
-    """Write the run's final adapter (the output directory's own, else its latest checkpoint's) as the directory vLLM
-    loads, at ``adapters/<run_name>`` on the Volume; returns where and the tool's exit code."""
+    """Write the run's final adapter (the output directory's own, else its latest complete checkpoint's: one whose
+    ``trainer_state.json``, written last, is there) as the directory vLLM loads, at ``adapters/<run_name>`` on the
+    Volume; returns where and the tool's exit code."""
     root = Path(output_dir)
-    steps = sorted(root.glob("checkpoint-*/adapter_config.json"), key=lambda p: int(p.parent.name.split("-")[1]))
-    source = root if (root / "adapter_config.json").exists() else (steps[-1].parent if steps else None)
+    steps = sorted(
+        (
+            p.parent
+            for p in root.glob("checkpoint-*/trainer_state.json")
+            if (p.parent / "adapter_config.json").exists()
+        ),
+        key=lambda step: int(step.name.split("-")[1]),
+    )
+    source = root if (root / "adapter_config.json").exists() else (steps[-1] if steps else None)
     if source is None:
         return {"adapter": None, "export_returncode": None, "export_note": f"no adapter under {output_dir}"}
     target = f"{STORE}/adapters/{run_name}"
@@ -382,35 +459,25 @@ def sft(
 
 @app.function(
     image=trainer_image,
-    gpu=f"{GPU_TYPE}:{RL_GPUS}",
+    gpu=f"{GPU_TYPE}:{GRPO_TRAINER_GPUS}",
     volumes={STORE: store},
     secrets=[_env_secret("WHITECIRCLE_API_KEY")],
     timeout=24 * 3600,
 )
-def env_grpo(
-    config: str,
-    run_name: str,
-    model_dir: str = f"{STORE}/models/Inkling-2-Small",
-    nproc: int = RL_GPUS,
-    server_gpus: int = RL_GPUS,
-    max_lora_rank: int = 16,
-    lora_target_modules: str = "qkvr wo_ud",
-    overrides: str = "",
-    server_hours: float = 12.0,
-) -> dict:
-    """Environmental GRPO: the trainer on this container's GPUs, the rollout server in a Sandbox on its own for at most
-    ``server_hours``, the policy's adapters handed over by ``adapter_relay.py``. GPUs never overlap: they are
-    different containers."""
-    _reject_unfilled_reward_terms(config)
-    started = time.time()
-    token = secrets.token_urlsafe(24)
-    sandbox = None
-    output_dir = f"{STORE}/checkpoints/{run_name}"
+def grpo_trainer(config: str, model_dir: str, server_url: str, token: str, output_dir: str, overrides: str) -> int:
+    """``env_grpo``'s trainer, started once its rollout server answers: registers this container's adapter tunnel
+    with the server's relay, then runs ``halo launch grpo/environmental``; returns its exit code."""
+    done = threading.Event()
+    threading.Thread(target=_watch_trainer_container, args=(done,), daemon=True).start()
     try:
         with _trainer_heartbeat(token) as trainer_url:
-            sandbox, server_url = _start_server(
-                model_dir, server_gpus, max_lora_rank, lora_target_modules, trainer_url, token, server_hours
+            registration = urllib.request.Request(
+                f"{server_url}/relay/trainer",
+                data=json.dumps({"url": trainer_url}).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
             )
+            urllib.request.urlopen(registration, timeout=60).close()
             code = _stream(
                 [
                     "halo",
@@ -418,9 +485,9 @@ def env_grpo(
                     "grpo/environmental",
                     config,
                     "--nproc",
-                    str(nproc),
+                    str(GRPO_TRAINER_GPUS),
                     f"--model_name_or_path={model_dir}",
-                    f"--expert_parallel_size={nproc}",
+                    f"--expert_parallel_size={GRPO_TRAINER_GPUS}",
                     f"--rollout_adapter_dir={ADAPTER_DIR}",
                     f"--rollout_server_url={server_url}",
                     f"--output_dir={output_dir}",
@@ -429,19 +496,95 @@ def env_grpo(
                 ]
             )
     finally:
+        done.set()
+        store.commit()
+    return code
+
+
+@app.function(
+    image=trainer_image,
+    volumes={STORE: store},
+    secrets=[_env_secret("WHITECIRCLE_API_KEY")],
+    cpu=4,
+    memory=16384,
+    timeout=24 * 3600,
+)
+def env_grpo(
+    config: str,
+    run_name: str,
+    model_dir: str = f"{STORE}/models/Inkling-2-Small",
+    server_gpus: int = RL_GPUS,
+    max_lora_rank: int = 16,
+    lora_target_modules: str = "qkvr wo_ud",
+    overrides: str = "",
+    server_hours: float = 12.0,
+    max_usd: float = 0.0,
+) -> dict:
+    """Environmental GRPO: the rollout server in a Sandbox on GPUs of its own for at most ``server_hours``, then, once
+    it answers, ``grpo_trainer`` on GRPO_TRAINER_GPUS more, the policy's adapters handed over by ``adapter_relay.py``.
+    This CPU container holds no GPU: the trainer's are not held through the server's load, which takes most of the
+    startup. The trainer is stopped once the run's all-in estimate would pass ``max_usd`` (0: no cap) or a file appears
+    at ``control/<run_name>.stop`` on the Volume; the adapter export then takes the latest checkpoint the Volume holds,
+    and runs here after the trainer's GPUs are released."""
+    _reject_unfilled_reward_terms(config)
+    started = time.time()
+    token = secrets.token_urlsafe(24)
+    sandbox = None
+    output_dir = f"{STORE}/checkpoints/{run_name}"
+    stop_file = Path(STORE) / "control" / f"{run_name}.stop"
+    usd_per_gpu_s = USD_ALL_IN_PER_GPU_HOUR[GPU_TYPE] / 3600
+    code, stopped = None, None
+    try:
+        sandbox, server_url = _start_server(
+            model_dir, server_gpus, max_lora_rank, lora_target_modules, "", token, server_hours
+        )
+        sys.stdout.write(f"rollout server Sandbox {sandbox.object_id}\n")
+        server_ready = time.time() - started
+        # Timed from here, so the trainer's container start, which bills, counts against its GPUs.
+        call = grpo_trainer.spawn(config, model_dir, server_url, token, output_dir, overrides)
+        sys.stdout.write(f"trainer call {call.object_id}\n")
+        sys.stdout.flush()
+        while code is None and stopped is None:
+            try:
+                code = call.get(timeout=WATCH_INTERVAL_S)
+            except TimeoutError:
+                # Priced a poll and a teardown ahead, so the stop lands before the cap rather than after it.
+                ahead = time.time() + 3 * WATCH_INTERVAL_S
+                spent = usd_per_gpu_s * (
+                    server_gpus * (ahead - started) + GRPO_TRAINER_GPUS * (ahead - started - server_ready)
+                )
+                store.reload()
+                if max_usd > 0 and spent >= max_usd:
+                    stopped = f"budget: ${spent:.2f} of ${max_usd:.2f}"
+                elif stop_file.exists():
+                    stopped = "stop file"
+        if stopped is not None:
+            sys.stdout.write(f"stopping the trainer ({stopped})\n")
+            call.cancel(terminate_containers=True)
+        trainer_wall = time.time() - started - server_ready
+    finally:
         if sandbox is not None:
             sandbox.terminate()
-        store.commit()
-    exported = _export_adapter(output_dir, run_name) if code == 0 else {}
-    return _require_success(
-        _telemetry(
-            run_name,
-            "env_grpo",
-            nproc + server_gpus,
-            started,
-            {"returncode": code, "output_dir": output_dir, **exported},
-        )
+    server_wall = time.time() - started
+    store.reload()
+    exported = _export_adapter(output_dir, run_name) if code == 0 or stopped is not None else {}
+    record = _telemetry(
+        run_name,
+        "env_grpo",
+        GRPO_TRAINER_GPUS + server_gpus,
+        started,
+        {
+            "returncode": code,
+            "stopped": stopped,
+            "output_dir": output_dir,
+            "server_ready_s": round(server_ready, 1),
+            "trainer_wall_s": round(trainer_wall, 1),
+            "checkpoints": sorted(p.parent.name for p in Path(output_dir).glob("checkpoint-*/trainer_state.json")),
+            **exported,
+        },
+        gpu_seconds=server_gpus * server_wall + GRPO_TRAINER_GPUS * trainer_wall,
     )
+    return record if stopped is not None else _require_success(record)
 
 
 @app.function(image=trainer_image, volumes={STORE: store}, cpu=8, memory=16384, timeout=8 * 3600)
@@ -665,3 +808,7 @@ def bench(
     sys.stdout.write(
         json.dumps(benchmark.with_options(gpu=f"{GPU_TYPE}:{gpus}").remote(row, point, gpus, tag), indent=2) + "\n"
     )
+
+
+if __name__ == "__main__":
+    sys.stdout.write(f"Modal workspace {WORKSPACE} matches HALO_MODAL_WORKSPACE\n")

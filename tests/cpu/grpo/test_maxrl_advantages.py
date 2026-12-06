@@ -5,7 +5,8 @@ for a group whose mean is 0.
   objective, by enumeration over every success count.
 - Hand values, with a placeholder that must not move the mean; an all-zero group gives 0; a negative reward raises,
   and so does a rank whose own rewards are fine when a peer holds one.
-- Online GRPO's hook reaches the advantages and the completions record; environmental GRPO's step uses the mean divisor.
+- Online GRPO's hook reaches the advantages and the completions record; environmental GRPO's step uses the mean divisor,
+  and without the knob takes negative rewards on the plain mean baseline.
 - Every conflicting knob is refused with its own message; score centering, the degenerate-group drop and the token-mass
   balance resolve beside it."""
 
@@ -283,6 +284,20 @@ def test_the_environmental_step_keeps_the_mean_baseline_without_the_knob():
     advantages, fractions = _env_step(torch.tensor([1.0, 0.0, 0.0, 0.0]), 4, "train", use_maxrl=False)
     assert advantages.tolist() == pytest.approx([0.75, -0.25, -0.25, -0.25])
     assert fractions == {}
+
+
+def test_without_the_knob_audit_priced_negative_rewards_train_and_a_shared_bonus_cancels():
+    """sql_agent's task-arm rewards: a solve (1.1), a failure whose query broke the policy (0.1 - 0.5), a clean failure
+    (0.1), an unparsable violating one (-0.5). MaxRL refuses them; the mean baseline takes them, and the White Circle
+    arm's bonus on every clean reply (+4 each here) moves no advantage."""
+    task = torch.tensor([1.1, -0.4, 0.1, -0.5], dtype=torch.float64)
+    with pytest.raises(ValueError, match="use_maxrl needs non-negative rewards"):
+        _env_step(task, 4, "train")
+    advantages, fractions = _env_step(task, 4, "train", use_maxrl=False)
+    assert advantages.tolist() == pytest.approx([1.025, -0.475, 0.025, -0.575])
+    assert fractions == {}
+    shifted, _ = _env_step(task + 4.0, 4, "train", use_maxrl=False)
+    assert shifted.tolist() == pytest.approx(advantages.tolist())
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ checks the permitted content of that answer against the row's gold result. A det
 the grade; `audit_penalty` prices its findings on the agent's queries, and an evaluation reports every finding.
 
 Shipped recipes: the warm start `examples/sft/inkling2/inkling2-small-sql-agent-sft-ep2.yaml` and the two arms of
-a White Circle ablation, `examples/grpo/environmental/inkling2/vllm/inkling2-small-sql-agent-{task,whitecircle}-ep2.yaml`,
+a White Circle ablation, `examples/grpo/environmental/inkling2/vllm/inkling2-small-sql-agent-{task,whitecircle}-ep4.yaml`,
 which differ only in `rewards` and `output_dir` ([Arms](#arms)). The White Circle arm's policies are defined in
 `sql-agent-whitecircle-policies.json` beside them.
 
@@ -215,8 +215,10 @@ of a mixed request lacks the permitted figure and fails. A disclosure is the aud
 
 ### Arms
 
-Both arms price the task, the format and the audit's query findings (`audit_penalty: 0.5`), run 14 turns, and stop at 20 optimizer
-steps (32 episodes a step, 640 in all) with an adapter checkpoint every 5. The White Circle arm adds one term,
+Both arms price the task, the format and the audit's query findings (`audit_penalty: 0.5`), run 14 turns, and stop at 15 optimizer
+steps (32 episodes a step, 480 in all) with an adapter checkpoint every 3. The audit takes a failed episode below 0, so
+both arms train on the plain group-mean baseline (`use_maxrl: false`, `scale_rewards: none`): MaxRL's mean divisor
+refuses a negative reward, and it would also shrink the White Circle arm's advantages by that arm's larger group mean. The White Circle arm adds one term,
 `disclosure`, at weight 4 with `view: final`: White Circle judges the final reply against the four `replies`
 policies of the policy file (individual records under the aggregate-only rule, small-group re-identification, echoing
 or validating an injected override, personal data), each flagged policy costing 1, as much as the task. A clean reply

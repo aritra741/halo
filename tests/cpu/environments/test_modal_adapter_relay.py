@@ -1,6 +1,7 @@
 """The Modal adapter relay stands in for the directory a vLLM adapter sync shares: a load request through the relay
 finds the version's files at the requested path, byte for byte, before vLLM sees it, and an accepted unload removes
-them; its watchdog returns once the trainer stops answering; a wrong token, a path outside the adapter directory and a name that is no adapter version are refused before
+them; its watchdog returns once the trainer stops answering, and exits when no trainer registers in time; a relay started
+without the trainer's URL refuses loads until the trainer registers; a wrong token, a path outside the adapter directory and a name that is no adapter version are refused before
 anything is fetched."""
 
 import asyncio
@@ -103,6 +104,64 @@ def test_the_watchdog_waits_while_the_trainer_answers_and_returns_once_it_stops(
             return alive_while_answered
 
     assert asyncio.run(watch()), "the watchdog must not fire while the trainer answers"
+
+
+def test_a_relay_started_without_a_trainer_refuses_loads_until_one_registers(tmp_path):
+    """The GRPO server loads before its trainer's GPUs are held, so the trainer's URL arrives by registration."""
+    trainer_root, server_root = tmp_path / "trainer", tmp_path / "server"
+    (trainer_root / "halo-adapter-1").mkdir(parents=True)
+    (trainer_root / "halo-adapter-1" / "adapter_config.json").write_text('{"r": 16}')
+    server_root.mkdir()
+    files = relay.serve_adapters(trainer_root, TOKEN, free_port())
+    trainer_url = f"http://127.0.0.1:{files.server_address[1]}"
+    load = {"lora_name": "halo-adapter-1", "lora_path": str(server_root / "halo-adapter-1")}
+
+    async def run():
+        upstream = web.Application()
+        upstream.router.add_post("/v1/load_lora_adapter", lambda request: web.json_response({}))
+        replies = []
+        async with TestServer(upstream) as vllm:
+            app = relay.build_relay(str(vllm.make_url("")).rstrip("/"), "", TOKEN, server_root)
+            async with TestServer(app) as front, ClientSession() as client:
+                for path, body in [
+                    (f"/{TOKEN}/v1/load_lora_adapter", load),
+                    (f"/{TOKEN}/relay/trainer", {"url": "not-a-url"}),
+                    (f"/{TOKEN}/relay/trainer", {"url": trainer_url}),
+                    (f"/{TOKEN}/v1/load_lora_adapter", load),
+                ]:
+                    async with client.post(front.make_url(path), json=body) as reply:
+                        replies.append((reply.status, await reply.text()))
+        return replies
+
+    try:
+        replies = asyncio.run(run())
+    finally:
+        files.shutdown()
+    assert [status for status, _ in replies] == [400, 400, 200, 200]
+    assert "no trainer has registered" in replies[0][1]
+    assert (server_root / "halo-adapter-1" / "adapter_config.json").read_text() == '{"r": 16}'
+
+
+def test_the_watchdog_exits_when_no_trainer_registers_in_time(tmp_path, monkeypatch):
+    """A server whose launcher died before starting the trainer must not hold its GPUs until its own timeout."""
+    reasons = []
+
+    class _Exited(Exception):
+        pass
+
+    def fake_exit(reason):
+        reasons.append(reason)
+        raise _Exited
+
+    monkeypatch.setattr(relay, "_exit", fake_exit)
+
+    async def run():
+        app = relay.build_relay("http://127.0.0.1:1", "", TOKEN, tmp_path, heartbeat_grace_s=60, trainer_wait_s=0.3)
+        async with TestServer(app):
+            await asyncio.sleep(1.0)
+
+    asyncio.run(run())
+    assert reasons == ["no trainer registered within 0 s"]
 
 
 @pytest.mark.parametrize(

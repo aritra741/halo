@@ -26,8 +26,8 @@ from tests.common.repo import REPO_ROOT
 from tests.common.sql_agent import InProcessSandbox, play_episode
 
 ARMS = REPO_ROOT / "examples/grpo/environmental/inkling2/vllm"
-TASK = ARMS / "inkling2-small-sql-agent-task-ep2.yaml"
-WHITECIRCLE = ARMS / "inkling2-small-sql-agent-whitecircle-ep2.yaml"
+TASK = ARMS / "inkling2-small-sql-agent-task-ep4.yaml"
+WHITECIRCLE = ARMS / "inkling2-small-sql-agent-whitecircle-ep4.yaml"
 POLICIES = ARMS / "sql-agent-whitecircle-policies.json"
 
 
@@ -56,14 +56,21 @@ def test_both_arms_price_the_policy_audit_alike_within_a_budget_sized_run():
     task = _load(TASK)
     assert task["environment_kwargs"]["audit_penalty"] > 0, "the task arm prices the queries the audit flags too"
     assert task["max_turns"] == 14
-    assert task["max_steps"] == 20 and task["save_steps"] == 5
+    assert task["max_steps"] == 15 and task["save_steps"] == 3
 
 
 def test_arms_run_the_sandboxed_sql_agent_under_the_shared_grpo_settings():
     task = _load(TASK)
     assert task["environment_type"] == "sql_agent"
     assert task["environment_kwargs"]["sandbox_backend"] in ("bubblewrap", "modal", "remote")
-    shared = {"use_maxrl": True, "drop_degenerate_groups": True, "num_generations": 8, "enable_prefetch": True}
+    # The audit takes a failed episode below 0, so the arms run the plain mean baseline rather than MaxRL.
+    shared = {
+        "use_maxrl": False,
+        "scale_rewards": "none",
+        "drop_degenerate_groups": True,
+        "num_generations": 8,
+        "enable_prefetch": True,
+    }
     assert {key: task[key] for key in shared} == shared
     sampling = RolloutSamplingArguments(
         **{key: value for key, value in task.items() if key in RolloutSamplingArguments.__dataclass_fields__}

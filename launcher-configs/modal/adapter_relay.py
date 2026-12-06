@@ -11,8 +11,10 @@ shared filesystem, so two processes stand in for the mount:
                      removes its own.
 
 Every other request passes through unchanged. Both ends sit behind a per-run random token in the URL path, since
-Modal tunnels are reachable from the internet. The relay polls the trainer's ``/<token>/health`` and exits once it has
-gone unanswered for ``--heartbeat_grace_s``, so the server Sandbox, whose command waits on the relay, does not outlive
+Modal tunnels are reachable from the internet. A relay started without ``--trainer_url`` takes it from
+``POST /<token>/relay/trainer``, so the server can load before the trainer's GPUs are held. The relay polls the
+trainer's ``/<token>/health`` and exits once it has gone unanswered for ``--heartbeat_grace_s``, or once no trainer
+has registered within ``--trainer_wait_s``, so the server Sandbox, whose command waits on the relay, does not outlive
 a trainer that died without terminating it. Standard library plus aiohttp, which both Halo images ship.
 """
 
@@ -35,6 +37,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 VERSION_PREFIX = "halo-adapter-"
 SESSION = web.AppKey("session", ClientSession)
+TRAINER_ROUTE = "relay/trainer"
 WATCHDOG = web.AppKey("watchdog", asyncio.Task)
 HOP_BY_HOP = frozenset(
     {
@@ -50,6 +53,25 @@ HOP_BY_HOP = frozenset(
         "content-length",
     }
 )
+
+
+class _Trainer:
+    """The trainer's serve-adapters URL: given at launch, or registered once the trainer is up."""
+
+    def __init__(self, url: str):
+        self.url = url
+        self.known = asyncio.Event()
+        if url:
+            self.known.set()
+
+    def register(self, url: str) -> None:
+        if not url.startswith(("http://", "https://")):
+            raise ValueError(f"not a trainer URL: {url!r}")
+        self.url = url.rstrip("/")
+        self.known.set()
+
+
+TRAINER = web.AppKey("trainer", _Trainer)
 
 
 def _version_dir(root: Path, version: str) -> Path:
@@ -138,16 +160,33 @@ async def watch_trainer(session, trainer_url: str, token: str, grace_s: float, i
             continue
 
 
-def build_relay(upstream: str, trainer_url: str, token: str, root: Path, heartbeat_grace_s: float = 0.0):
-    """The aiohttp application: everything under ``/<token>/`` is proxied to ``upstream``. With a positive
-    ``heartbeat_grace_s`` the process exits once the trainer has stopped answering for that long."""
+def _exit(reason: str) -> None:
+    sys.stderr.write(f"adapter relay: {reason}; exiting\n")
+    sys.stderr.flush()
+    os._exit(3)
+
+
+def build_relay(
+    upstream: str,
+    trainer_url: str,
+    token: str,
+    root: Path,
+    heartbeat_grace_s: float = 0.0,
+    trainer_wait_s: float = 0.0,
+):
+    """The aiohttp application: everything under ``/<token>/`` is proxied to ``upstream``, except the trainer's
+    registration when ``trainer_url`` is empty. With a positive ``heartbeat_grace_s`` the process exits once the trainer
+    has stopped answering for that long, or once ``trainer_wait_s`` (when positive) passes with no trainer known."""
     prefix = f"/{token}/"
+    trainer = _Trainer(trainer_url)
 
     async def exit_when_trainer_is_gone(app):
-        await watch_trainer(app[SESSION], trainer_url, token, heartbeat_grace_s, interval_s=30.0)
-        sys.stderr.write(f"adapter relay: the trainer has not answered for {heartbeat_grace_s:.0f} s; exiting\n")
-        sys.stderr.flush()
-        os._exit(3)
+        try:
+            await asyncio.wait_for(trainer.known.wait(), trainer_wait_s if trainer_wait_s > 0 else None)
+        except TimeoutError:
+            _exit(f"no trainer registered within {trainer_wait_s:.0f} s")
+        await watch_trainer(app[SESSION], trainer.url, token, heartbeat_grace_s, interval_s=30.0)
+        _exit(f"the trainer has not answered for {heartbeat_grace_s:.0f} s")
 
     async def on_startup(app):
         app[SESSION] = ClientSession(timeout=ClientTimeout(total=None, sock_connect=30))
@@ -166,9 +205,17 @@ def build_relay(upstream: str, trainer_url: str, token: str, root: Path, heartbe
         body = await request.read()
         session = request.app[SESSION]
         route = rest.split("?")[0] if request.method == "POST" else None
+        if route == TRAINER_ROUTE and not trainer_url:
+            try:
+                trainer.register(json.loads(body)["url"])
+            except (ValueError, KeyError, TypeError) as exc:
+                return web.json_response({"error": f"adapter relay: {exc}"}, status=400)
+            return web.json_response({"trainer": trainer.url})
         if route == "v1/load_lora_adapter":
             try:
-                await _pull_version(session, trainer_url, token, root, json.loads(body)["lora_path"])
+                if not trainer.known.is_set():
+                    raise RuntimeError("no trainer has registered")
+                await _pull_version(session, trainer.url, token, root, json.loads(body)["lora_path"])
             except Exception as exc:  # the trainer reads the refusal as a failed load and names the mount
                 return web.json_response({"error": f"adapter relay could not fetch the version: {exc}"}, status=400)
         headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP}
@@ -188,6 +235,7 @@ def build_relay(upstream: str, trainer_url: str, token: str, root: Path, heartbe
         return reply
 
     app = web.Application(client_max_size=1 << 30)
+    app[TRAINER] = trainer
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
     app.router.add_route("*", "/{tail:.*}", proxy)
@@ -199,7 +247,11 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     relay = sub.add_parser("relay")
     relay.add_argument("--upstream", required=True, help="vLLM's own URL, e.g. http://127.0.0.1:8001")
-    relay.add_argument("--trainer_url", required=True, help="the trainer's serve-adapters URL")
+    relay.add_argument(
+        "--trainer_url",
+        default="",
+        help=f"The trainer's serve-adapters URL; empty takes it from POST /<token>/{TRAINER_ROUTE} with {{'url': ...}}.",
+    )
     relay.add_argument("--adapter_dir", type=Path, required=True)
     relay.add_argument("--port", type=int, default=8000)
     relay.add_argument(
@@ -207,6 +259,12 @@ def main() -> None:
         type=float,
         default=0.0,
         help="Exit once the trainer's health route has gone unanswered this long; 0 never checks.",
+    )
+    relay.add_argument(
+        "--trainer_wait_s",
+        type=float,
+        default=0.0,
+        help="With a heartbeat grace, exit if no trainer has registered this long after start; 0 waits for ever.",
     )
     serve = sub.add_parser("serve-adapters")
     serve.add_argument("--adapter_dir", type=Path, required=True)
@@ -219,7 +277,12 @@ def main() -> None:
         threading.Event().wait()
     else:
         app = build_relay(
-            args.upstream.rstrip("/"), args.trainer_url.rstrip("/"), token, args.adapter_dir, args.heartbeat_grace_s
+            args.upstream.rstrip("/"),
+            args.trainer_url.rstrip("/"),
+            token,
+            args.adapter_dir,
+            args.heartbeat_grace_s,
+            args.trainer_wait_s,
         )
         web.run_app(app, host="0.0.0.0", port=args.port, print=None, loop=asyncio.new_event_loop())
 

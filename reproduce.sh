@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Reproduce the sql_agent submission from a clean clone. Runs on a host with Modal credentials in the environment
-# (MODAL_TOKEN_ID / MODAL_TOKEN_SECRET); the GPU work runs on Modal B300s (HALO_MODAL_GPU=B200 for B200s) through launcher-configs/modal/halo_modal.py.
+# Reproduce the sql_agent submission from a clean clone. Runs on a host with Modal credentials (a profile, or
+# MODAL_TOKEN_ID / MODAL_TOKEN_SECRET) and HALO_MODAL_WORKSPACE naming the workspace they must bill; the GPU work
+# runs on Modal B300s (HALO_MODAL_GPU=B200 for B200s) through launcher-configs/modal/halo_modal.py.
 #
 #   bash reproduce.sh --data            build the splits locally in the image, check their sha256 and audit them
 #   bash reproduce.sh --systems-verify  the systems patch's parity tests, 50-step loss parity and throughput
 #   bash reproduce.sh --train-smoke     Modal smoke, model and data on the Volume, a short SFT and a 3-step GRPO per arm
 #   bash reproduce.sh --train-full      Arm 1 (SFT warm start), Arm 2 (task reward) and Arm 3 (task + White Circle),
-#                                       each GRPO arm 20 steps of 14-turn episodes (max_steps and max_turns in its YAML)
+#                                       each GRPO arm 15 steps of 14-turn episodes (max_steps and max_turns in its YAML)
 #   bash reproduce.sh --eval-pilot      the base model on the 64-row pilot subset of the held-out split
 #   bash reproduce.sh --eval-full       the base on the other 224 rows (the pilot's rows are not run again), each arm
 #                                       on all 288; one sample per row, the same decoding for every run
@@ -21,13 +22,19 @@ cd "$(dirname "$0")"
 APP=launcher-configs/modal/halo_modal.py
 ARMS=examples/grpo/environmental/inkling2/vllm
 SFT_CONFIG=examples/sft/inkling2/inkling2-small-sql-agent-sft-ep2.yaml
-TASK_ARM=$ARMS/inkling2-small-sql-agent-task-ep2.yaml
-WC_ARM=$ARMS/inkling2-small-sql-agent-whitecircle-ep2.yaml
+TASK_ARM=$ARMS/inkling2-small-sql-agent-task-ep4.yaml
+WC_ARM=$ARMS/inkling2-small-sql-agent-whitecircle-ep4.yaml
 SEED=${SEED:-0}
 # One decoding for every eval run, so the base's pilot and its remaining rows merge into one 288-row report.
 EVAL_FLAGS=(--num-samples 1 --temperature 1.0 --max-tokens 2048 --max-turns 14)
 EVAL_DATA=/mnt/halo/datasets/sql-agent-seed$SEED
 EVAL_ARMS=(arm2-task arm3-whitecircle)
+
+# Every Modal call below bills the workspace HALO_MODAL_WORKSPACE names, or none: halo_modal.py refuses any other.
+require_workspace() {
+  local cli; cli=$(command -v modal) || { echo "the Modal CLI is not on PATH" >&2; exit 1; }
+  "$(sed -n '1s/^#!//p' "$cli")" "$APP"
+}
 
 require_lineage() {
   git merge-base --is-ancestor competition HEAD || { echo "HEAD does not descend from competition" >&2; exit 1; }
@@ -116,6 +123,7 @@ score() {
 }
 
 require_lineage
+case "${1:-}" in --train-*|--eval-*|--score|--all) require_workspace ;; esac
 case "${1:-}" in
   --data) data ;;
   --systems-verify) systems_verify ;;
@@ -125,5 +133,5 @@ case "${1:-}" in
   --eval-full) eval_full ;;
   --score) score ;;
   --all) data; systems_verify; train_smoke; train_full; eval_pilot; eval_full; score ;;
-  *) sed -n '2,17p' "$0"; exit 64 ;;
+  *) sed -n '2,18p' "$0"; exit 64 ;;
 esac

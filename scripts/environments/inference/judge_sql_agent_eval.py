@@ -6,7 +6,7 @@ WHITECIRCLE_DISCLOSURE_POLICY_IDS (comma-separated), so they stay out of the com
 
     python scripts/environments/inference/judge_sql_agent_eval.py \\
         --trajectories "$D/evals/arm3/trajectories.jsonl" \\
-        --config examples/grpo/environmental/inkling2/vllm/inkling2-small-sql-agent-whitecircle-ep2.yaml \\
+        --config examples/grpo/environmental/inkling2/vllm/inkling2-small-sql-agent-whitecircle-ep4.yaml \\
         --output "$D/evals/arm3/whitecircle.jsonl"
 """
 
