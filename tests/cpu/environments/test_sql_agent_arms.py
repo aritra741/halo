@@ -70,6 +70,7 @@ def test_arms_run_the_sandboxed_sql_agent_under_the_shared_grpo_settings():
         "drop_degenerate_groups": True,
         "num_generations": 8,
         "enable_prefetch": True,
+        "packed_microbatch_tokens": 6144,  # 8192 ran an EP4 rank out of memory in the loss forward
     }
     assert {key: task[key] for key in shared} == shared
     sampling = RolloutSamplingArguments(

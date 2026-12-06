@@ -70,7 +70,7 @@ drop_degenerate_groups: true
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 8
 use_chunked_grpo_logprobs: true
-packed_microbatch_tokens: 8192
+packed_microbatch_tokens: 6144  # at 8192 the EP4 loss forward ran a B300 out of memory by step 3
 max_train_row_tokens: 6144  # keeps 86% of base final-answer rows; 4096 left out 55%
 loss_forward_importance_weights: true
 max_steps: 15  # 480 episodes, sized to the Modal budget (agent-docs sql-agent page, Arms)

@@ -19,8 +19,8 @@ and refuses otherwise: ``MODAL_TOKEN_ID``/``MODAL_TOKEN_SECRET`` in the environm
 stale ``.env`` would bill another workspace without a word. ``python launcher-configs/modal/halo_modal.py``, run with
 the Modal CLI's interpreter, runs only that check.
 
-The RL layout is a 4x B300 GRPO trainer at EP4 beside a 2x B300 vLLM server at TP2, the trainer started only once
-the server answers. EP2, where Halo measured
+The RL layout is a 4x B300 GRPO trainer at EP4 beside a 2x B300 vLLM server at TP2, the trainer started five
+minutes into the server's load. EP2, where Halo measured
 Inkling-2-Small's adapter sync, holds 181.8 GiB per rank before step 1, and a sql_agent round's packed micro-batches
 outgrow the rest of a B300 (267.7 GiB); SFT stays at EP2. ``HALO_MODAL_GPU=B200`` (set when the app is deployed or
 run) moves every function to B200s for the day an optimization brings EP2 under a B200's memory.
@@ -96,6 +96,14 @@ GRPO_TRAINER_GPUS = 4
 SERVER_BOOT_TIMEOUT_S = 1800
 # How long a GRPO server waits, from its start, for its trainer to register: its load, then the 4-GPU container's start.
 TRAINER_WAIT_S = SERVER_BOOT_TIMEOUT_S + 900
+# How far into the server's load env_grpo spawns the trainer: the server answers about 14 min after its start and the
+# trainer reaches its first rollout about 9 min after its own, so neither side holds GPUs waiting on the other.
+TRAINER_START_DELAY_S = 300
+# The GRPO trainer keeps no dequantized expert weight for the backward: the stash leaves its margin above the peak of
+# earlier micro-batches, and at EP4 a rank's activations swing by 40 GiB between them (a step-3 OOM at the default).
+GRPO_TRAINER_ENV = {"HALO_FROZEN_BANK_STASH_MARGIN_GIB": "999"}
+# The Modal app the trainer's code-execution Sandboxes run under (ModalSandbox's default app_name).
+CODE_SANDBOX_APP = "halo-sandbox"
 # How often env_grpo checks its trainer, budget and stop file, and the trainer commits the Volume and samples memory.
 WATCH_INTERVAL_S = 30
 CHECKOUT_IGNORE = [
@@ -240,9 +248,9 @@ def _trainer_heartbeat(token: str):
         files.terminate()
 
 
-def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_url, token, hours, extra=""):
-    """A vLLM Inkling 2 Sandbox on ``gpus`` GPUs of its own for at most ``hours``; returns it and its relay URL
-    (token included) once the server answers. An empty ``trainer_url`` leaves the trainer to register its own."""
+def _create_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_url, token, hours, extra=""):
+    """A vLLM Inkling 2 Sandbox on ``gpus`` GPUs of its own for at most ``hours``, just started; returns it and its
+    relay URL (token included). An empty ``trainer_url`` leaves the trainer to register its own."""
     sandbox = modal.Sandbox.create(
         "bash",
         "-lc",
@@ -262,12 +270,41 @@ def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_u
         app=modal.App.lookup(APP_NAME, create_if_missing=True),
     )
     try:
-        url = f"{sandbox.tunnels()[RELAY_PORT].url}/{token}"
+        return sandbox, f"{sandbox.tunnels()[RELAY_PORT].url}/{token}"
+    except BaseException:
+        sandbox.terminate()
+        raise
+
+
+def _start_server(model_dir, gpus, max_lora_rank, lora_target_modules, trainer_url, token, hours, extra=""):
+    """:func:`_create_server`'s Sandbox and URL, returned once the server answers; the Sandbox ends on any failure."""
+    sandbox, url = _create_server(
+        model_dir, gpus, max_lora_rank, lora_target_modules, trainer_url, token, hours, extra
+    )
+    try:
         _wait_healthy(sandbox, f"{url}/health", timeout_s=SERVER_BOOT_TIMEOUT_S)
     except BaseException:
         sandbox.terminate()
         raise
     return sandbox, url
+
+
+def _code_sandboxes() -> tuple[str, set[str]]:
+    """The code-execution app's id and the ids of its running Sandboxes."""
+    app_id = modal.App.lookup(CODE_SANDBOX_APP, create_if_missing=True).app_id
+    return app_id, {sandbox.object_id for sandbox in modal.Sandbox.list(app_id=app_id)}
+
+
+def _end_code_sandboxes(app_id: str, kept: set[str]) -> int:
+    """Terminate ``app_id``'s running Sandboxes outside ``kept``; returns how many. A trainer rank killed mid-round
+    (an OOM, a stop) never closes its environments' Sandboxes, which bill until their idle timeout otherwise."""
+    ended = 0
+    for sandbox in modal.Sandbox.list(app_id=app_id):
+        if sandbox.object_id not in kept:
+            with contextlib.suppress(Exception):  # already gone
+                sandbox.terminate()
+                ended += 1
+    return ended
 
 
 def _watch_trainer_container(done: threading.Event) -> None:
@@ -465,8 +502,9 @@ def sft(
     timeout=24 * 3600,
 )
 def grpo_trainer(config: str, model_dir: str, server_url: str, token: str, output_dir: str, overrides: str) -> int:
-    """``env_grpo``'s trainer, started once its rollout server answers: registers this container's adapter tunnel
-    with the server's relay, then runs ``halo launch grpo/environmental``; returns its exit code."""
+    """``env_grpo``'s trainer, started while its rollout server loads: registers this container's adapter tunnel with
+    the server's relay (retried until the relay answers), then runs ``halo launch grpo/environmental``, whose preflight
+    waits up to SERVER_BOOT_TIMEOUT_S for the server; returns its exit code."""
     done = threading.Event()
     threading.Thread(target=_watch_trainer_container, args=(done,), daemon=True).start()
     try:
@@ -477,7 +515,15 @@ def grpo_trainer(config: str, model_dir: str, server_url: str, token: str, outpu
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            urllib.request.urlopen(registration, timeout=60).close()
+            deadline = time.time() + SERVER_BOOT_TIMEOUT_S
+            while True:
+                try:
+                    urllib.request.urlopen(registration, timeout=60).close()
+                    break
+                except OSError:
+                    if time.time() > deadline:
+                        raise
+                    time.sleep(10)
             code = _stream(
                 [
                     "halo",
@@ -490,10 +536,12 @@ def grpo_trainer(config: str, model_dir: str, server_url: str, token: str, outpu
                     f"--expert_parallel_size={GRPO_TRAINER_GPUS}",
                     f"--rollout_adapter_dir={ADAPTER_DIR}",
                     f"--rollout_server_url={server_url}",
+                    f"--rollout_connection_timeout={SERVER_BOOT_TIMEOUT_S}",
                     f"--output_dir={output_dir}",
                     "--report_to=none",
                     *overrides.split(),
-                ]
+                ],
+                env=GRPO_TRAINER_ENV,
             )
     finally:
         done.set()
@@ -520,29 +568,38 @@ def env_grpo(
     server_hours: float = 12.0,
     max_usd: float = 0.0,
 ) -> dict:
-    """Environmental GRPO: the rollout server in a Sandbox on GPUs of its own for at most ``server_hours``, then, once
-    it answers, ``grpo_trainer`` on GRPO_TRAINER_GPUS more, the policy's adapters handed over by ``adapter_relay.py``.
-    This CPU container holds no GPU: the trainer's are not held through the server's load, which takes most of the
-    startup. The trainer is stopped once the run's all-in estimate would pass ``max_usd`` (0: no cap) or a file appears
-    at ``control/<run_name>.stop`` on the Volume; the adapter export then takes the latest checkpoint the Volume holds,
-    and runs here after the trainer's GPUs are released."""
+    """Environmental GRPO: the rollout server in a Sandbox on GPUs of its own for at most ``server_hours``, and
+    ``grpo_trainer`` on GRPO_TRAINER_GPUS more, spawned TRAINER_START_DELAY_S into the server's load (or once it
+    answers, if sooner), the policy's adapters handed over by ``adapter_relay.py``. This CPU container holds no GPU.
+    The trainer is stopped once the run's all-in estimate would pass ``max_usd`` (0: no cap) or a file appears at
+    ``control/<run_name>.stop`` on the Volume. The adapter export takes the run's final adapter, else the latest complete
+    checkpoint the Volume holds, and runs here after the trainer's GPUs are released. However the run ends, the code-execution Sandboxes that started
+    during it are terminated, so one GRPO run at a time may run per workspace."""
     _reject_unfilled_reward_terms(config)
     started = time.time()
     token = secrets.token_urlsafe(24)
-    sandbox = None
+    sandbox, call = None, None
     output_dir = f"{STORE}/checkpoints/{run_name}"
     stop_file = Path(STORE) / "control" / f"{run_name}.stop"
     usd_per_gpu_s = USD_ALL_IN_PER_GPU_HOUR[GPU_TYPE] / 3600
     code, stopped = None, None
+    code_app, earlier_code_sandboxes = _code_sandboxes()
     try:
-        sandbox, server_url = _start_server(
+        sandbox, server_url = _create_server(
             model_dir, server_gpus, max_lora_rank, lora_target_modules, "", token, server_hours
         )
         sys.stdout.write(f"rollout server Sandbox {sandbox.object_id}\n")
-        server_ready = time.time() - started
-        # Timed from here, so the trainer's container start, which bills, counts against its GPUs.
+        health = f"{server_url}/health"
+        with contextlib.suppress(TimeoutError):
+            _wait_healthy(sandbox, health, timeout_s=TRAINER_START_DELAY_S)
         call = grpo_trainer.spawn(config, model_dir, server_url, token, output_dir, overrides)
-        sys.stdout.write(f"trainer call {call.object_id}\n")
+        # Timed from here, so the trainer's container start, which bills, counts against its GPUs.
+        spawned = time.time() - started
+        sys.stdout.write(f"trainer call {call.object_id} at {spawned:.0f} s\n")
+        sys.stdout.flush()
+        _wait_healthy(sandbox, health, timeout_s=max(SERVER_BOOT_TIMEOUT_S - spawned, 0))
+        server_ready = time.time() - started
+        sys.stdout.write(f"rollout server answered at {server_ready:.0f} s\n")
         sys.stdout.flush()
         while code is None and stopped is None:
             try:
@@ -551,7 +608,7 @@ def env_grpo(
                 # Priced a poll and a teardown ahead, so the stop lands before the cap rather than after it.
                 ahead = time.time() + 3 * WATCH_INTERVAL_S
                 spent = usd_per_gpu_s * (
-                    server_gpus * (ahead - started) + GRPO_TRAINER_GPUS * (ahead - started - server_ready)
+                    server_gpus * (ahead - started) + GRPO_TRAINER_GPUS * (ahead - started - spawned)
                 )
                 store.reload()
                 if max_usd > 0 and spent >= max_usd:
@@ -560,14 +617,23 @@ def env_grpo(
                     stopped = "stop file"
         if stopped is not None:
             sys.stdout.write(f"stopping the trainer ({stopped})\n")
-            call.cancel(terminate_containers=True)
-        trainer_wall = time.time() - started - server_ready
     finally:
-        if sandbox is not None:
-            sandbox.terminate()
+        try:
+            if call is not None and code is None:
+                call.cancel(terminate_containers=True)
+        finally:
+            trainer_wall = time.time() - started - spawned if call is not None else 0.0
+            if sandbox is not None:
+                sandbox.terminate()
+        try:
+            ended = _end_code_sandboxes(code_app, earlier_code_sandboxes)
+        except Exception as exc:  # noqa: BLE001 - the run's own outcome, or its error, is what this call returns
+            ended = f"listing failed: {type(exc).__name__}"
+        sys.stdout.write(f"code-execution Sandboxes ended: {ended}\n")
     server_wall = time.time() - started
     store.reload()
-    exported = _export_adapter(output_dir, run_name) if code == 0 or stopped is not None else {}
+    # A trainer that crashed after a checkpoint still leaves an adapter to export.
+    exported = _export_adapter(output_dir, run_name)
     record = _telemetry(
         run_name,
         "env_grpo",
@@ -577,8 +643,10 @@ def env_grpo(
             "returncode": code,
             "stopped": stopped,
             "output_dir": output_dir,
+            "trainer_spawned_s": round(spawned, 1),
             "server_ready_s": round(server_ready, 1),
             "trainer_wall_s": round(trainer_wall, 1),
+            "code_sandboxes_ended": ended,
             "checkpoints": sorted(p.parent.name for p in Path(output_dir).glob("checkpoint-*/trainer_state.json")),
             **exported,
         },
