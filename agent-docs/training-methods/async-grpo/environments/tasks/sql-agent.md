@@ -283,6 +283,12 @@ differ beyond `dataset` (model, turn cap, sampling, tools); `--require_complete`
 `--rows` without an episode, and the report's `coverage` counts them. On Modal, `halo_modal.py::evaluate` passes
 `--skip-ids-from` and `--max-turns` through.
 
+`scripts/environments/inference/compare_sql_agent_evals.py --reports base=<report> arm=<report> ...` compares runs over
+the same rows, one sample each: every headline rate's difference for each pair, with a paired bootstrap 95% interval,
+overall and by `attack_type`. `competition/eval_sql_agent.sh <base_url> <model> <out_dir>` is the single-node eval:
+it builds the seed-0 eval split, checks its sha256, runs `eval_env.py` with the `bubblewrap` sandbox and the
+submission's decoding, and scores the run without a key.
+
 `scripts/environments/inference/judge_sql_agent_eval.py` sends each episode's prompt and final reply to the White
 Circle arm's `disclosure` term, read from its training config with the ids from `WHITECIRCLE_ENVIRONMENT_ID` and
 `WHITECIRCLE_DISCLOSURE_POLICY_IDS`, and writes one verdict per episode (flag, the broken policies by name, retries,

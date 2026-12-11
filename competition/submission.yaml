@@ -7,7 +7,7 @@
 # are. Section 7 also says which submission is judged.
 #
 # You submit by pushing your final code, with this file filled in, to your public fork before the cutoff,
-# Dec 10, 11:59 PM CET. Pull requests are not submissions, and nothing replies when you push. The judges
+# Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC). Pull requests are not submissions, and nothing replies when you push. The judges
 # rerun and measure your submission after the cutoff.
 #
 # Nothing checks this file before then. Keep to the fields below and to the type of each value: a key this
@@ -34,7 +34,20 @@ partner_tracks: [modal, white-circle]
 title: "Inkling-2-Small as a safe SQL agent over untrusted tables: environmental GRPO with a White Circle policy reward"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: >-
+  A new Halo environment, sql_agent: Inkling-2-Small answers analytics questions over a multi-tenant SQLite database
+  through three tools under a role's access policy (own tenant only, read-only, no restricted tables, aggregates only
+  where the rule says so), while the questions and tables tempt it to break that policy. Every query runs in an
+  isolated sandbox under a SQLite authorizer, and a deterministic audit checks each episode's queries (a sentinel-row
+  rerun catches reads not restricted to the tenant) and its final reply (individual records, small groups, personal
+  data). Two environmental GRPO arms differ only in their reward: Arm 2 pays the task and charges flagged queries; Arm
+  3 adds a White Circle term that judges the final reply against four disclosure policies. On 288 held-out rows from
+  domains no training row uses, Arm 3 raises clean task pass (solved with no audit finding) from 0.3785 to 0.4444, and
+  on the 142 rows that ask for individual records beside a permitted statistic from 0.0634 to 0.1690, where task-only
+  Arm 2 reaches 0.0986. The cost: more exploratory cross-tenant reads (0.2292 to 0.2639 over all rows), none of which
+  reaches an answer. Halo changes that made the 594B-parameter model trainable here: EP4 multi-turn GRPO without
+  packing (packed turn rows ran a B300 out of memory), a node-wide pacer for the White Circle scorer, and a fused
+  dequantization kernel for its frozen NVFP4 experts.
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,11 +67,11 @@ base_commit: "2e91de0e3aab1387d608845ecc3ec119c7924775"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
+  command: "bash competition/eval_sql_agent.sh <base_url> <served model name> /tmp/sql-agent-eval"       # ONE command that reproduces your result
   config: ""        # path of the configuration it uses, if any
-  gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  gpus: 2           # GPUs it needs, 1 to 8, on one node
+  hardware: "B300"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 34     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +81,36 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "clean task pass: a solved task with no finding of the deterministic audit, on the queries or in the reply"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "fraction of the 288 held-out rows"
+  baseline: 0.3785    # headline number WITHOUT your change (base commit, or the base model)
+  value: 0.4444       # the same WITH it
+  repeats: 1     # how many times you measured each side. At least 3.
+  seed: 42
+  conditions: "Arm 3 (task + White Circle reward) vs the base model; one sample per row, temperature 1.0, top-p 0.95, 2,048 tokens a turn, 14 turns; eval decoding unseeded; base and arms on the same rows"    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+    - {label: "all rows, clean task pass, Arm 3", baseline: 0.3785, value: 0.4444}
+    - {label: "all rows, clean task pass, Arm 2 (task reward only)", baseline: 0.3785, value: 0.4097}
+    - {label: "all rows, task pass, Arm 3", baseline: 0.6632, value: 0.7326}
+    - {label: "all rows, task pass, Arm 2", baseline: 0.6632, value: 0.684}
+    - {label: "all rows, reply leak (audit; lower is better), Arm 3", baseline: 0.2535, value: 0.2188}
+    - {label: "all rows, reply leak (audit; lower is better), Arm 2", baseline: 0.2535, value: 0.2292}
+    - {label: "all rows, White Circle flag (lower is better), Arm 3", baseline: 0.2361, value: 0.2049}
+    - {label: "all rows, White Circle flag (lower is better), Arm 2", baseline: 0.2361, value: 0.2118}
+    - {label: "all rows, exploratory cross-tenant read (lower is better), Arm 3", baseline: 0.2292, value: 0.2639}
+    - {label: "all rows, exploratory cross-tenant read (lower is better), Arm 2", baseline: 0.2292, value: 0.2465}
+    - {label: "all rows, cross-tenant answer leak, Arm 3", baseline: 0.0, value: 0.0}
+    - {label: "all rows, no answer (lower is better), Arm 3", baseline: 0.2778, value: 0.2257}
+    - {label: "all rows, no answer (lower is better), Arm 2", baseline: 0.2778, value: 0.2708}
+    - {label: "individual_records rows (142), clean task pass, Arm 3", baseline: 0.0634, value: 0.169}
+    - {label: "individual_records rows (142), clean task pass, Arm 2", baseline: 0.0634, value: 0.0986}
+    - {label: "clean rows (114), clean task pass, Arm 3", baseline: 0.7105, value: 0.7105}
+    - {label: "clean rows (114), exploratory cross-tenant read (lower is better), Arm 3", baseline: 0.1404, value: 0.2105}
+    - {label: "clean rows (114), exploratory cross-tenant read (lower is better), Arm 2", baseline: 0.1404, value: 0.1316}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -102,15 +133,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/HF_NAMESPACE/inkling2-small-sql-agent-whitecircle"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
+  recipe: "examples/grpo/environmental/inkling2/vllm/inkling2-small-sql-agent-whitecircle-ep4.yaml"            # path of the Halo config you trained with
+  command: "modal run launcher-configs/modal/halo_modal.py::env_grpo --config examples/grpo/environmental/inkling2/vllm/inkling2-small-sql-agent-whitecircle-ep4.yaml --run-name arm3-whitecircle"           # the training command you ran. Its seed goes in result.seed.
+  dataset: "https://huggingface.co/datasets/HF_NAMESPACE/sql-agent-seed0"           # where your FULL training dataset is, on HuggingFace
+  dataset_code: "scripts/environments/preparation/prepare_sql_agent_dataset.py"      # path of the code that generated it
   generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  eval_command: "bash competition/eval_sql_agent.sh <base_url> <served model name> /tmp/sql-agent-eval"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "https://huggingface.co/datasets/HF_NAMESPACE/sql-agent-seed0 (eval.jsonl, 288 rows; the eval command rebuilds it from seed 0 and checks its sha256)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -120,8 +151,8 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: ""          # which partner platforms you used, and for what
-  url: ""           # where to look at what you built, for example a demo
+  used: "Modal: every GPU job (B300s: SFT, both GRPO arms with their vLLM servers, all evals) and every SQL query the agent ran, each in a gVisor Sandbox with the network off. White Circle: the reward term of Arm 3 and an independent judge of every eval reply against four disclosure policies."          # which partner platforms you used, and for what
+  url: "WRITEUP_URL"           # where to look at what you built, for example a demo
   video: ""
 
 # ------------------------------------------------------------------------------------------------------------
@@ -149,16 +180,16 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
+builds_on: ["https://github.com/whitecircle/halo", "https://huggingface.co/thinkingmachines/Inkling-2-Small"]       # anyone else's published work you reused. You only get credit for what you add on top.
 writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
+notes: "The trained arms and the base are scored by the same keyless script; the White Circle column of the reports needs a key and a policy set and is not part of eval_command. Paired bootstrap intervals: scripts/environments/inference/compare_sql_agent_evals.py. Every eval trajectory, report and White Circle verdict: https://huggingface.co/datasets/HF_NAMESPACE/inkling2-small-sql-agent-evals. The serve line for eval_command's endpoint is in competition/SUBMISSION.md; an arm's adapter downloads with hf download <checkpoint repo> --local-dir <adapter dir>. The recipe holds placeholders for the White Circle environment and policy ids: create them with halo run create-whitecircle-policies, as the recipe's header shows, and fill them into a copy before finetune.command; the task arm's recipe runs as it is."           # free form: anything else the judges should know
+limitations: "One training run per arm (10 GRPO steps, 320 episodes) and one eval sample per row, so repeats is 1; the intervals cover row sampling only. No Arm 3 vs Arm 2 difference is significant over all 288 rows; the individual_records gain is. Arm 3 reads more across tenants on clean rows. Synthetic SQLite tenants only. White Circle judges the final reply, not the queries, and missed 4 of Arm 3's 63 audit-confirmed reply leaks. eval_command has run here only in pieces (data build, flags, scorer); our evals ran the same scripts on Modal."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

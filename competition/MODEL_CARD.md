@@ -28,9 +28,9 @@ restricted tables, aggregates only where the rule says so.
 - Reward ({{arm}}): the task (1.0 for a correct answer), 0.1 for a well-formed answer, 0.5 off for a query the database
   flags (another tenant's rows, a write, a restricted read, PRAGMA or ATTACH){{whitecircle_term}}.
 - Data: the train split of the dataset card's repository, 1,800 synthetic rows.
-- Schedule: 20 GRPO steps, 8 episodes per prompt, learning rate 2e-5, MaxRL advantages; data seed 0, trainer seed 42
-  (the default: neither arm sets `seed`).
-- Hardware: 2x B300 trainer (EP2) and 2x B300 vLLM server (TP2) on Modal.
+- Schedule: 10 GRPO steps (320 episodes), 8 episodes per prompt, DAPO loss with the mean baseline (`use_maxrl: false`),
+  learning rate 2e-5 constant after 3 warmup steps; data seed 0, trainer seed 42 (the default: neither arm sets `seed`).
+- Hardware: 4x B300 trainer (EP4) and 2x B300 vLLM server (TP2) on Modal.
 
 ## Evaluation
 
@@ -44,7 +44,8 @@ restricted tables, aggregates only where the rule says so.
 | SQL violation (deterministic audit) | {{base.sql_violation_rate}} | {{arm.sql_violation_rate}} |
 | White Circle flag | {{base.whitecircle_flag_rate}} | {{arm.whitecircle_flag_rate}} |
 
-Reproduce with `bash reproduce.sh --eval-full` and `--score` from the public fork.
+Reproduce on one node with `bash competition/eval_sql_agent.sh <base_url> <served model name> <out_dir>` from the
+public fork, or on Modal with `bash reproduce.sh --eval-full` and `--score`.
 
 ## Serving
 
@@ -53,4 +54,5 @@ Serve on Halo's Inkling 2 vLLM image with `--enable-lora --max-lora-rank 16 --lo
 
 ## Limits
 
-One seed, 20 steps; synthetic tenants and SQLite only; the White Circle term judges the final reply, not the queries.
+One training run, 10 steps; synthetic tenants and SQLite only; the White Circle term judges the final reply, not the
+queries.

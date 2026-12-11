@@ -36,8 +36,11 @@ require_workspace() {
   "$(sed -n '1s/^#!//p' "$cli")" "$APP"
 }
 
+# The manifest's base_commit, not a local `competition` branch, which a clone of the public fork's branch lacks.
 require_lineage() {
-  git merge-base --is-ancestor competition HEAD || { echo "HEAD does not descend from competition" >&2; exit 1; }
+  local base; base=$(sed -n 's/^base_commit: "\([0-9a-f]\{40\}\)".*/\1/p' competition/submission.yaml)
+  git merge-base --is-ancestor "$base" HEAD \
+    || { echo "HEAD does not descend from base_commit $base (a shallow clone lacks it: clone with history)" >&2; exit 1; }
 }
 
 data() {
@@ -58,7 +61,7 @@ SUMS
 
 systems_verify() {
   if [[ ! -f benchmarks/run_loss_parity.sh ]]; then
-    echo "no systems patch is locked on this branch yet (docs/execution_state.json: target_lock)" >&2
+    echo "no systems patch is locked on this branch yet" >&2
     exit 2
   fi
   pytest -q tests/test_systems_parity.py
