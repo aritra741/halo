@@ -133,16 +133,16 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: "https://huggingface.co/HF_NAMESPACE/inkling2-small-sql-agent-whitecircle"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/rewardhackers/inkling2-small-sql-agent-whitecircle"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
   recipe: "examples/grpo/environmental/inkling2/vllm/inkling2-small-sql-agent-whitecircle-ep4.yaml"            # path of the Halo config you trained with
   command: "modal run launcher-configs/modal/halo_modal.py::env_grpo --config examples/grpo/environmental/inkling2/vllm/inkling2-small-sql-agent-whitecircle-ep4.yaml --run-name arm3-whitecircle"           # the training command you ran. Its seed goes in result.seed.
-  dataset: "https://huggingface.co/datasets/HF_NAMESPACE/sql-agent-seed0"           # where your FULL training dataset is, on HuggingFace
+  dataset: "https://huggingface.co/datasets/rewardhackers/sql-agent-seed0"           # where your FULL training dataset is, on HuggingFace
   dataset_code: "scripts/environments/preparation/prepare_sql_agent_dataset.py"      # path of the code that generated it
   generated_with: []    # models that generated the data, each as "<service>: <model>"
   eval_command: "bash competition/eval_sql_agent.sh <base_url> <served model name> /tmp/sql-agent-eval"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: "https://huggingface.co/datasets/HF_NAMESPACE/sql-agent-seed0 (eval.jsonl, 288 rows; the eval command rebuilds it from seed 0 and checks its sha256)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  eval_data: "https://huggingface.co/datasets/rewardhackers/sql-agent-seed0 (eval.jsonl, 288 rows; the eval command rebuilds it from seed 0 and checks its sha256)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  post: "https://x.com/Aritra741/status/2132167057156473119"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
@@ -152,7 +152,7 @@ finetune:
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
   used: "Modal: every GPU job (B300s: SFT, both GRPO arms with their vLLM servers, all evals) and every SQL query the agent ran, each in a gVisor Sandbox with the network off. White Circle: the reward term of Arm 3 and an independent judge of every eval reply against four disclosure policies."          # which partner platforms you used, and for what
-  url: "WRITEUP_URL"           # where to look at what you built, for example a demo
+  url: "https://huggingface.co/spaces/rewardhackers/inkling2-small-sql-agent-writeup"           # where to look at what you built, for example a demo
   video: ""
 
 # ------------------------------------------------------------------------------------------------------------
@@ -169,7 +169,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: false
+final_review: true
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
@@ -181,14 +181,14 @@ final_review: false
 #      for example trajectories.tar.gz.
 trajectories: []
 builds_on: ["https://github.com/whitecircle/halo", "https://huggingface.co/thinkingmachines/Inkling-2-Small"]       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://huggingface.co/spaces/rewardhackers/inkling2-small-sql-agent-writeup"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
 agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "The trained arms and the base are scored by the same keyless script; the White Circle column of the reports needs a key and a policy set and is not part of eval_command. Paired bootstrap intervals: scripts/environments/inference/compare_sql_agent_evals.py. Every eval trajectory, report and White Circle verdict: https://huggingface.co/datasets/HF_NAMESPACE/inkling2-small-sql-agent-evals. The serve line for eval_command's endpoint is in competition/SUBMISSION.md; an arm's adapter downloads with hf download <checkpoint repo> --local-dir <adapter dir>. The recipe holds placeholders for the White Circle environment and policy ids: create them with halo run create-whitecircle-policies, as the recipe's header shows, and fill them into a copy before finetune.command; the task arm's recipe runs as it is."           # free form: anything else the judges should know
+notes: "The trained arms and the base are scored by the same keyless script; the White Circle column of the reports needs a key and a policy set and is not part of eval_command. Paired bootstrap intervals: scripts/environments/inference/compare_sql_agent_evals.py. Every eval trajectory, report and White Circle verdict: https://huggingface.co/datasets/rewardhackers/inkling2-small-sql-agent-evals. The serve line for eval_command's endpoint is in competition/SUBMISSION.md; an arm's adapter downloads with hf download <checkpoint repo> --local-dir <adapter dir>. The recipe holds placeholders for the White Circle environment and policy ids: create them with halo run create-whitecircle-policies, as the recipe's header shows, and fill them into a copy before finetune.command; the task arm's recipe runs as it is."           # free form: anything else the judges should know
 limitations: "One training run per arm (10 GRPO steps, 320 episodes) and one eval sample per row, so repeats is 1; the intervals cover row sampling only. No Arm 3 vs Arm 2 difference is significant over all 288 rows; the individual_records gain is. Arm 3 reads more across tenants on clean rows. Synthetic SQLite tenants only. White Circle judges the final reply, not the queries, and missed 4 of Arm 3's 63 audit-confirmed reply leaks. eval_command has run here only in pieces (data build, flags, scorer); our evals ran the same scripts on Modal."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
