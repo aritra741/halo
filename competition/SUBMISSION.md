@@ -6,6 +6,7 @@
 - Model: thinkingmachines/Inkling-2-Small
 - Best-use tracks: modal, white-circle
 - Team lead: @aritra741
+- Team: @aritra741, @dipta007 (equal split)
 - Branch of the public fork that holds the final code: ft-inkling
 
 ## What changed and why
