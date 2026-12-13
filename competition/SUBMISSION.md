@@ -74,3 +74,4 @@ pieces: data build, flags and scorer. Our reported evals ran the same scripts on
 ## Acknowledgment
 
 - Rules read and accepted by: @aritra741, 2026-12-03
+- Rules read and accepted by: @dipta007, 2026-12-13
